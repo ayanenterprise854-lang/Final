@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "3-user role slot assignment keyed by lowercase Gmail address",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "manager", "delivery_staff"] },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["email", "role", "displayName", "updatedAt", "updatedBy"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile synchronized with assigned RBAC role",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "manager", "delivery_staff"] },
+        "phone": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["email", "role"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Soft drink beverage product tracked in cartons",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "sizeVariant": { "type": "string", "maxLength": 50 },
+        "bottlesPerCarton": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "stockCartons": { "type": "number" },
+        "minAlertStock": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "brand", "sizeVariant", "costPrice", "salePrice", "stockCartons"]
+    },
+    "StockReceipt": {
+      "title": "StockReceipt",
+      "description": "Inventory stock-in receipt from beverage companies",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 100 },
+        "invoiceRef": { "type": "string", "maxLength": 80 },
+        "receiptDate": { "type": "string", "maxLength": 30 },
+        "items": { "type": "array" },
+        "totalCost": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["supplierName", "receiptDate", "items", "totalCost"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Retail shopkeeper or distributor client",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 200 },
+        "dueBalance": { "type": "number" },
+        "totalBilled": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "shopName"]
+    },
+    "CustomerDueRecord": {
+      "title": "CustomerDueRecord",
+      "description": "Date-wise shopkeeper credit due entry linked optionally to delivery invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerShop": { "type": "string", "maxLength": 120 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 300 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["customerId", "customerName", "customerShop", "amount", "dueDate"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Sales or daily delivery sheet invoice with carton items and settlement balances",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "deliveryDate": { "type": "string", "maxLength": 30 },
+        "vanName": { "type": "string", "maxLength": 100 },
+        "isDailyDispatch": { "type": "boolean" },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerShop": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "isCustomCustomer": { "type": "boolean" },
+        "items": { "type": "array" },
+        "inlineReturns": { "type": "array" },
+        "inlineReturnCredit": { "type": "number" },
+        "grossTotal": { "type": "number" },
+        "totalDiscount": { "type": "number" },
+        "totalCommission": { "type": "number" },
+        "netTotal": { "type": "number" },
+        "damageDeduction": { "type": "number" },
+        "expenseDeduction": { "type": "number" },
+        "customerDuesTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "deliveryStaffId": { "type": "string", "maxLength": 128 },
+        "deliveryStaffName": { "type": "string", "maxLength": 100 },
+        "commissionAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "partial", "unpaid", "returned"] },
+        "returnCount": { "type": "number" },
+        "returnTotalCredit": { "type": "number" },
+        "netAfterReturns": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["invoiceNumber", "items", "grossTotal", "totalDiscount", "netTotal", "status"]
+    },
+    "InvoiceReturn": {
+      "title": "InvoiceReturn",
+      "description": "Product return record linked to original invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "returnNumber": { "type": "string", "maxLength": 50 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "returnDate": { "type": "string", "maxLength": 30 },
+        "items": { "type": "array" },
+        "totalCredit": { "type": "number" },
+        "refundMethod": { "type": "string", "enum": ["adjust_due", "cash_refund"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["invoiceId", "items", "totalCredit", "refundMethod"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Cash or mobile banking collection from customer or invoice settlement",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerShop": { "type": "string", "maxLength": 120 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bkash", "nagad", "bank"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "collectedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["amount", "paymentMethod"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Daily operational expense record optionally linked to delivery invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "enum": ["fuel", "rent", "salary", "entertainment", "utility", "maintenance", "other"] },
+        "categoryBangla": { "type": "string", "maxLength": 80 },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 300 },
+        "expenseDate": { "type": "string", "maxLength": 30 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["category", "amount", "expenseDate"]
+    },
+    "DamageRecord": {
+      "title": "DamageRecord",
+      "description": "Broken or expired beverage bottle and carton loss record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 100 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "cartonQty": { "type": "number" },
+        "piecesCount": { "type": "number" },
+        "unitPieceCost": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "lossCost": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "damageDate": { "type": "string", "maxLength": 30 },
+        "source": { "type": "string", "enum": ["warehouse", "customer_return", "transit"] },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["productId", "lossCost", "damageDate"]
+    },
+    "Commission": {
+      "title": "Commission",
+      "description": "Delivery staff commission record per invoice",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 100 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "cartonCount": { "type": "number" },
+        "ratePerCarton": { "type": "number" },
+        "totalCommission": { "type": "number" },
+        "status": { "type": "string", "enum": ["earned", "paid"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["staffId", "invoiceId", "totalCommission"]
+    },
+    "RGBRecord": {
+      "title": "RGBRecord",
+      "description": "Returnable Glass Bottle (RGB) case give/return and security deposit ledger entry",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerShop": { "type": "string", "maxLength": 120 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "isCustomCustomer": { "type": "boolean" },
+        "action": { "type": "string", "enum": ["give", "return"] },
+        "bottleType": { "type": "string", "maxLength": 120 },
+        "cases": { "type": "number" },
+        "looseBottles": { "type": "number" },
+        "depositAmount": { "type": "number" },
+        "depositRefund": { "type": "number" },
+        "date": { "type": "string", "maxLength": 30 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 50 },
+        "note": { "type": "string", "maxLength": 300 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["customerShop", "action", "bottleType", "cases", "date"]
+    }
+  },
+  "firestore": {
+    "/role_assignments/{emailId}": {
+      "schema": "RoleAssignment",
+      "description": "3-user role assignments managed by root owner"
+    },
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile synchronized with assigned RBAC role"
+    },
+    "/products/{productId}": {
+      "schema": "Product",
+      "description": "Beverage product details and live carton stock"
+    },
+    "/stock_receipts/{receiptId}": {
+      "schema": "StockReceipt",
+      "description": "Stock received from beverage manufacturers"
+    },
+    "/customers/{customerId}": {
+      "schema": "Customer",
+      "description": "Customer shops with outstanding balances"
+    },
+    "/customer_dues/{dueId}": {
+      "schema": "CustomerDueRecord",
+      "description": "Shopkeeper due entries recorded by date"
+    },
+    "/invoices/{invoiceId}": {
+      "schema": "Invoice",
+      "description": "Sales invoices and daily delivery khata sheets"
+    },
+    "/invoice_returns/{returnId}": {
+      "schema": "InvoiceReturn",
+      "description": "Linked return records for invoices"
+    },
+    "/payments/{paymentId}": {
+      "schema": "Payment",
+      "description": "Payment collections logged against customers or invoices"
+    },
+    "/expenses/{expenseId}": {
+      "schema": "Expense",
+      "description": "Warehouse and delivery operational expenses"
+    },
+    "/damages/{damageId}": {
+      "schema": "DamageRecord",
+      "description": "Damaged and expired bottle or carton losses"
+    },
+    "/commissions/{commissionId}": {
+      "schema": "Commission",
+      "description": "Delivery personnel commission ledger"
+    },
+    "/rgb_records/{recordId}": {
+      "schema": "RGBRecord",
+      "description": "Returnable Glass Bottle (RGB) give/return and deposit records"
+    }
+  }
+}

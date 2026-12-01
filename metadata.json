@@ -1,0 +1,6 @@
+{
+  "name": "বাংলা সফট ড্রিংক গুদাম ব্যবস্থাপনা (Bangla Soft Drink Warehouse)",
+  "description": "বাংলাদেশের জন্য ক্লাউড-ভিত্তিক সফট ড্রিংক ডিলারশিপ ও ডিপো ইনভেন্টরি, কার্টন স্টক, চালান, বাকী খাতা, এবং লাভ-ক্ষতি হিসাব ব্যবস্থাপনা।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

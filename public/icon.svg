@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="100" fill="#f59e0b"/>
+  <rect x="36" y="36" width="440" height="440" rx="80" fill="#0f172a"/>
+  <!-- Beverage Bottles & Cartons icon -->
+  <path d="M190 120h40v30h-40z" fill="#f59e0b"/>
+  <path d="M282 120h40v30h-40z" fill="#f43f5e"/>
+  <path d="M180 150h60l20 60v170c0 11-9 20-20 20h-60c-11 0-20-9-20-20V210l20-60z" fill="#fbbf24"/>
+  <path d="M272 150h60l20 60v170c0 11-9 20-20 20h-60c-11 0-20-9-20-20V210l20-60z" fill="#fb7185"/>
+  <circle cx="210" cy="270" r="16" fill="#0f172a"/>
+  <circle cx="302" cy="270" r="16" fill="#0f172a"/>
+  <path d="M140 370h232v40H140z" rx="8" fill="#38bdf8"/>
+</svg>

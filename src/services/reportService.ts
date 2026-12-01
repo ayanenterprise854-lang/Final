@@ -1,0 +1,211 @@
+import {
+  collection,
+  doc,
+  getDocs,
+  setDoc,
+  deleteDoc,
+  query,
+  orderBy,
+  where,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { Expense, DamageRecord, StaffCommission, ProfitLossReport } from '../types';
+import { getInvoices, getReturns } from './invoiceService';
+
+const EXPENSES_COLLECTION = 'expenses';
+const DAMAGES_COLLECTION = 'damages';
+const COMMISSIONS_COLLECTION = 'commissions';
+
+export async function addExpense(
+  expenseData: Omit<Expense, 'id' | 'createdAt'>
+): Promise<Expense> {
+  try {
+    const expenseRef = doc(collection(db, EXPENSES_COLLECTION));
+    const now = new Date().toISOString();
+    const newExpense: Expense = {
+      id: expenseRef.id,
+      ...expenseData,
+      createdAt: now,
+    };
+    await setDoc(expenseRef, newExpense);
+    return newExpense;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, EXPENSES_COLLECTION);
+  }
+}
+
+export async function getExpenses(): Promise<Expense[]> {
+  try {
+    const q = query(collection(db, EXPENSES_COLLECTION), orderBy('expenseDate', 'desc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Expense[];
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, EXPENSES_COLLECTION);
+  }
+}
+
+export async function deleteExpense(expenseId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, EXPENSES_COLLECTION, expenseId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${EXPENSES_COLLECTION}/${expenseId}`);
+  }
+}
+
+export async function addDamageRecord(
+  damageData: Omit<DamageRecord, 'id' | 'createdAt'>
+): Promise<DamageRecord> {
+  try {
+    const damageRef = doc(collection(db, DAMAGES_COLLECTION));
+    const now = new Date().toISOString();
+    const newDamage: DamageRecord = {
+      id: damageRef.id,
+      ...damageData,
+      createdAt: now,
+    };
+    await setDoc(damageRef, newDamage);
+    return newDamage;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, DAMAGES_COLLECTION);
+  }
+}
+
+export async function getDamages(): Promise<DamageRecord[]> {
+  try {
+    const q = query(collection(db, DAMAGES_COLLECTION), orderBy('damageDate', 'desc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as DamageRecord[];
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, DAMAGES_COLLECTION);
+  }
+}
+
+export async function deleteDamageRecord(damageId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, DAMAGES_COLLECTION, damageId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${DAMAGES_COLLECTION}/${damageId}`);
+  }
+}
+
+export async function getCommissions(): Promise<StaffCommission[]> {
+  try {
+    const q = query(collection(db, COMMISSIONS_COLLECTION), orderBy('createdAt', 'desc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StaffCommission[];
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, COMMISSIONS_COLLECTION);
+  }
+}
+
+export async function deleteCommission(commissionId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, COMMISSIONS_COLLECTION, commissionId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${COMMISSIONS_COLLECTION}/${commissionId}`);
+  }
+}
+
+/**
+ * Generate Profit & Loss report using Weighted Average Cost (WAC) methodology
+ */
+export async function calculateProfitLoss(
+  periodLabel: string,
+  startDateStr?: string,
+  endDateStr?: string
+): Promise<ProfitLossReport> {
+  const [invoices, returns, expenses, damages, commissions] = await Promise.all([
+    getInvoices(),
+    getReturns(),
+    getExpenses(),
+    getDamages(),
+    getCommissions(),
+  ]);
+
+  // Filter by date if specified
+  const filteredInvoices = invoices.filter((inv) => {
+    const d = (inv.deliveryDate || inv.createdAt).slice(0, 10);
+    if (startDateStr && d < startDateStr) return false;
+    if (endDateStr && d > endDateStr) return false;
+    return true;
+  });
+
+  const filteredReturns = returns.filter((ret) => {
+    const d = (ret.returnDate || ret.createdAt).slice(0, 10);
+    if (startDateStr && d < startDateStr) return false;
+    if (endDateStr && d > endDateStr) return false;
+    return true;
+  });
+
+  const filteredExpenses = expenses.filter((exp) => {
+    const d = exp.expenseDate;
+    if (startDateStr && d < startDateStr) return false;
+    if (endDateStr && d > endDateStr) return false;
+    return true;
+  });
+
+  const filteredDamages = damages.filter((dmg) => {
+    const d = dmg.damageDate;
+    if (startDateStr && d < startDateStr) return false;
+    if (endDateStr && d > endDateStr) return false;
+    return true;
+  });
+
+  const filteredCommissions = commissions.filter((comm) => {
+    const d = comm.createdAt.slice(0, 10);
+    if (startDateStr && d < startDateStr) return false;
+    if (endDateStr && d > endDateStr) return false;
+    return true;
+  });
+
+  let grossSales = 0;
+  let totalDiscounts = 0;
+  let inlineReturnCredits = 0;
+  let cogs = 0;
+
+  for (const inv of filteredInvoices) {
+    grossSales += inv.grossTotal || 0;
+    totalDiscounts += inv.totalDiscount || 0;
+    inlineReturnCredits += inv.inlineReturnCredit || 0;
+
+    const isDailySheet = !!inv.isDailyDispatch;
+    for (const item of inv.items || []) {
+      // For daily sheets, item.cartonQty is already net sold (deliveryQty - returnQty).
+      // For standard invoices, subtract post-invoice returnedQty.
+      const returnedGoodCartons =
+        !isDailySheet && item.deliveryQty === undefined && (inv.returnCount || 0) > 0
+          ? item.returnedQty || 0
+          : 0;
+      const netSoldCartons = Math.max(0, (item.cartonQty || 0) - returnedGoodCartons);
+      const itemCost = item.unitCost || 0;
+      cogs += netSoldCartons * itemCost;
+    }
+  }
+
+  const returnCredits =
+    inlineReturnCredits + filteredReturns.reduce((sum, r) => sum + (r.totalCredit || 0), 0);
+  const netSales = Math.max(0, grossSales - totalDiscounts - returnCredits);
+  const grossProfit = netSales - cogs;
+
+  const operatingExpenses = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+  const damageLosses = filteredDamages.reduce((sum, d) => sum + (d.lossCost || 0), 0);
+  const staffCommissions = filteredCommissions.reduce((sum, c) => sum + (c.totalCommission || 0), 0);
+
+  const netProfit = grossProfit - (operatingExpenses + damageLosses + staffCommissions);
+
+  return {
+    period: periodLabel,
+    grossSales: Math.round(grossSales * 100) / 100,
+    totalDiscounts: Math.round(totalDiscounts * 100) / 100,
+    returnCredits: Math.round(returnCredits * 100) / 100,
+    netSales: Math.round(netSales * 100) / 100,
+    cogs: Math.round(cogs * 100) / 100,
+    grossProfit: Math.round(grossProfit * 100) / 100,
+    operatingExpenses: Math.round(operatingExpenses * 100) / 100,
+    damageLosses: Math.round(damageLosses * 100) / 100,
+    staffCommissions: Math.round(staffCommissions * 100) / 100,
+    netProfit: Math.round(netProfit * 100) / 100,
+    costingMethodNote:
+      'ইনভেন্টরি মূল্যায়ন পদ্ধতি: ভারিত গড় ক্রয়মূল্য (Weighted Average Cost - WAC)। স্টক চালানে নতুন কার্টন গ্রহণের সময় স্বয়ংক্রিয়ভাবে গড় ক্রয়মূল্য হালনাগাদ করা হয় এবং বিক্রিত পণ্যের ব্যয়ে (COGS) এই সংরক্ষিত ঐতিহাসিক হার প্রয়োগ করা হয়। ভালো অবস্থায় ফেরত আসা কার্টন পূর্বের ক্রয়মূল্যে স্টকে পুনঃযুক্ত হয়।',
+  };
+}

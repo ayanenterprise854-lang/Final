@@ -1,0 +1,129 @@
+// Utility functions for Bengali formatting and soft drink warehouse calculations
+
+const bengaliDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+
+export function toBengaliNumber(num: number | string | null | undefined): string {
+  if (num === null || num === undefined) return '০';
+  const numStr = typeof num === 'number' ? num.toLocaleString('en-US') : String(num);
+  return numStr.replace(/\d/g, (d) => bengaliDigits[parseInt(d, 10)]);
+}
+
+export function formatBDT(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || isNaN(amount)) return '৳ ০';
+  const rounded = Math.round(amount * 100) / 100;
+  const parts = rounded.toFixed(rounded % 1 === 0 ? 0 : 2).split('.');
+  const intPartFormatted = parseInt(parts[0], 10).toLocaleString('en-US');
+  const bdtInt = intPartFormatted.replace(/\d/g, (d) => bengaliDigits[parseInt(d, 10)]);
+  if (parts.length > 1) {
+    const bdtDec = parts[1].replace(/\d/g, (d) => bengaliDigits[parseInt(d, 10)]);
+    return `৳ ${bdtInt}.${bdtDec}`;
+  }
+  return `৳ ${bdtInt}`;
+}
+
+export function formatCartons(cartons: number | null | undefined): string {
+  return `${toBengaliNumber(cartons || 0)} কার্টন`;
+}
+
+/**
+ * Returns local YYYY-MM-DD date string without UTC timezone shift
+ */
+export function getLocalISODate(dateInput: Date = new Date()): string {
+  const year = dateInput.getFullYear();
+  const month = String(dateInput.getMonth() + 1).padStart(2, '0');
+  const day = String(dateInput.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Safely parses either a YYYY-MM-DD date string (in local time) or a full ISO timestamp
+ */
+export function parseLocalDate(dateInput: string | Date): Date {
+  if (dateInput instanceof Date) return dateInput;
+  const trimmed = String(dateInput).trim();
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnlyMatch) {
+    const y = parseInt(dateOnlyMatch[1], 10);
+    const m = parseInt(dateOnlyMatch[2], 10) - 1;
+    const d = parseInt(dateOnlyMatch[3], 10);
+    return new Date(y, m, d);
+  }
+  return new Date(trimmed);
+}
+
+export function formatBengaliDate(dateInput: string | Date | null | undefined): string {
+  if (!dateInput) return '';
+  const isDateOnly = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim());
+  const d = parseLocalDate(dateInput);
+  if (isNaN(d.getTime())) return String(dateInput);
+
+  const months = [
+    'জানুয়ারি',
+    'ফেব্রুয়ারি',
+    'মার্চ',
+    'এপ্রিল',
+    'মে',
+    'জুন',
+    'জুলাই',
+    'আগস্ট',
+    'সেপ্টেম্বর',
+    'অক্টোবর',
+    'নভেম্বর',
+    'ডিসেম্বর',
+  ];
+
+  const day = toBengaliNumber(d.getDate());
+  const month = months[d.getMonth()];
+  const year = toBengaliNumber(d.getFullYear());
+
+  if (isDateOnly) {
+    return `${day} ${month}, ${year}`;
+  }
+
+  let hours = d.getHours();
+  const minutes = toBengaliNumber(d.getMinutes().toString().padStart(2, '0'));
+  const ampm = hours >= 12 ? 'বিকাল/রাত' : 'সকাল';
+  hours = hours % 12;
+  hours = hours ? hours : 12;
+  const bHours = toBengaliNumber(hours);
+
+  return `${day} ${month}, ${year} (${ampm} ${bHours}:${minutes})`;
+}
+
+export function formatShortDate(dateInput: string | Date | null | undefined): string {
+  if (!dateInput) return '';
+  const d = parseLocalDate(dateInput);
+  if (isNaN(d.getTime())) return String(dateInput);
+  const day = toBengaliNumber(d.getDate().toString().padStart(2, '0'));
+  const month = toBengaliNumber((d.getMonth() + 1).toString().padStart(2, '0'));
+  const year = toBengaliNumber(d.getFullYear());
+  return `${day}/${month}/${year}`;
+}
+
+export const ROLE_LABELS: Record<string, { label: string; shortLabel: string; badgeClass: string }> = {
+  admin: {
+    label: 'অ্যাডমিন (শুধু দর্শন)',
+    shortLabel: 'অ্যাডমিন (View Only)',
+    badgeClass: 'bg-sky-500/20 text-sky-200 border-sky-400/40',
+  },
+  manager: {
+    label: 'ম্যানেজার (সম্পূর্ণ নিয়ন্ত্রণ)',
+    shortLabel: 'ম্যানেজার (Full)',
+    badgeClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40',
+  },
+  delivery_staff: {
+    label: 'ডেলিভারি ম্যান (শুধু RGB এন্ট্রি)',
+    shortLabel: 'ডেলিভারি ম্যান (RGB)',
+    badgeClass: 'bg-amber-500/20 text-amber-200 border-amber-400/40',
+  },
+};
+
+export const EXPENSE_CATEGORIES: { key: string; label: string }[] = [
+  { key: 'fuel', label: 'গাড়ির জ্বালানি (সিএনজি/ডিজেল)' },
+  { key: 'rent', label: 'গুদাম / ডিপো ভাড়া' },
+  { key: 'salary', label: 'কর্মচারী ও শ্রমিকের বেতন' },
+  { key: 'utility', label: 'বিদ্যুৎ ও পানি বিল' },
+  { key: 'entertainment', label: 'চা-নাস্তা ও আপ্যায়ন' },
+  { key: 'maintenance', label: 'গাড়ি ও গুদাম রক্ষণাবেক্ষণ' },
+  { key: 'other', label: 'বিবিধ খরচ' },
+];
