@@ -34,8 +34,9 @@ import {
   StaffCommission,
   CustomerDueRecord,
   RGBRecord,
+  StockReceipt,
 } from './types';
-import { getProducts } from './services/productService';
+import { getProducts, getStockReceipts } from './services/productService';
 import { getCustomers, getCustomerDues, getPayments } from './services/customerService';
 import { getInvoices } from './services/invoiceService';
 import { getRGBRecords } from './services/rgbService';
@@ -66,6 +67,7 @@ function WarehouseApp() {
   const [damages, setDamages] = useState<DamageRecord[]>([]);
   const [commissions, setCommissions] = useState<StaffCommission[]>([]);
   const [rgbRecords, setRgbRecords] = useState<RGBRecord[]>([]);
+  const [stockReceipts, setStockReceipts] = useState<StockReceipt[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
   // Modals State
@@ -97,6 +99,7 @@ function WarehouseApp() {
       setDamages([]);
       setCommissions([]);
       setRgbRecords([]);
+      setStockReceipts([]);
       setDataLoading(false);
       return;
     }
@@ -175,6 +178,13 @@ function WarehouseApp() {
             setCommissions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StaffCommission[]);
           },
           (error) => console.warn('Commissions sync listener:', error)
+        ),
+        onSnapshot(
+          query(collection(db, 'stock_receipts'), orderBy('createdAt', 'desc')),
+          (snapshot) => {
+            setStockReceipts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StockReceipt[]);
+          },
+          (error) => console.warn('Stock receipts sync listener:', error)
         )
       );
     }
@@ -185,7 +195,7 @@ function WarehouseApp() {
           const rgbs = await getRGBRecords();
           if (!cancelled && rgbs) setRgbRecords(rgbs);
         } else if (canViewAllTabs) {
-          const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs] = await Promise.all([
+          const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts] = await Promise.all([
             getProducts(),
             getCustomers(),
             getCustomerDues(),
@@ -195,6 +205,7 @@ function WarehouseApp() {
             getDamages(),
             getCommissions(),
             getRGBRecords(),
+            getStockReceipts(),
           ]);
 
           if (!cancelled) {
@@ -207,6 +218,7 @@ function WarehouseApp() {
             if (dmgs) setDamages(dmgs);
             if (comms) setCommissions(comms);
             if (rgbs) setRgbRecords(rgbs);
+            if (receipts) setStockReceipts(receipts);
           }
         }
       } catch (err) {
@@ -234,7 +246,7 @@ function WarehouseApp() {
       }
 
       if (canViewAllTabs) {
-        const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs] = await Promise.all([
+        const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts] = await Promise.all([
           getProducts(),
           getCustomers(),
           getCustomerDues(),
@@ -244,6 +256,7 @@ function WarehouseApp() {
           getDamages(),
           getCommissions(),
           getRGBRecords(),
+          getStockReceipts(),
         ]);
         if (prods) setProducts(prods);
         if (custs) setCustomers(custs);
@@ -254,6 +267,7 @@ function WarehouseApp() {
         if (dmgs) setDamages(dmgs);
         if (comms) setCommissions(comms);
         if (rgbs) setRgbRecords(rgbs);
+        if (receipts) setStockReceipts(receipts);
       }
     } catch (e) {
       console.error('Refresh error:', e);
@@ -356,7 +370,11 @@ function WarehouseApp() {
         )}
 
         {effectiveTab === 'products' && canViewAllTabs && (
-          <ProductManagement products={products} onRefresh={handleRefreshAll} />
+          <ProductManagement
+            products={products}
+            stockReceipts={stockReceipts}
+            onRefresh={handleRefreshAll}
+          />
         )}
 
         {effectiveTab === 'customers' && canViewAllTabs && (

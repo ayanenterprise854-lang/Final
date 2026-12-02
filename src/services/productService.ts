@@ -84,9 +84,8 @@ export async function deleteProduct(productId: string): Promise<void> {
 }
 
 /**
- * Record stock-in receipts from soft drink companies.
- * Uses Weighted Average Cost (WAC) formula:
- * New Avg Cost = ((Current Stock * Old Cost) + (Received Qty * Purchase Price)) / (Current Stock + Received Qty)
+ * Record stock-in receipts from soft drink companies as PENDING.
+ * Stock cartons and Weighted Average Cost (WAC) are ONLY added once the Admin approves the receipt.
  */
 export async function recordStockReceipt(
   supplierName: string,
@@ -94,67 +93,157 @@ export async function recordStockReceipt(
   receiptDate: string,
   items: StockReceiptItem[],
   note: string,
-  userName: string
+  userName: string,
+  userEmail: string = ''
 ): Promise<StockReceipt> {
   try {
-    return await runTransaction(db, async (transaction) => {
-      // 1. Read all product docs to calculate new Weighted Average Cost and stock
-      const productSnaps = await Promise.all(
-        items.map((item) => transaction.get(doc(db, PRODUCTS_COLLECTION, item.productId)))
+    const receiptRef = doc(collection(db, RECEIPTS_COLLECTION));
+    const totalCost = Math.round(
+      items.reduce((sum, item) => sum + (Number(item.totalCost) || 0), 0) * 100
+    ) / 100;
+
+    const receiptData: StockReceipt = {
+      id: receiptRef.id,
+      supplierName: (supplierName || '').trim() || 'কোম্পানি সরবরাহকারী',
+      invoiceRef: (invoiceRef || '').trim() || 'INW-' + Date.now().toString().slice(-6),
+      receiptDate,
+      items,
+      totalCost,
+      note: (note || '').trim(),
+      status: 'pending',
+      createdBy: userName || 'ম্যানেজার',
+      createdByEmail: userEmail || '',
+      createdAt: new Date().toISOString(),
+    };
+    await setDoc(receiptRef, receiptData);
+    return receiptData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, RECEIPTS_COLLECTION);
+  }
+}
+
+/**
+ * Admin approves a pending stock receipt, atomically adding cartons & updating WAC costPrice.
+ */
+export async function approveStockReceipt(
+  receiptId: string,
+  adminName: string
+): Promise<void> {
+  try {
+    await runTransaction(db, async (transaction) => {
+      // 1. ALL READS FIRST
+      const receiptRef = doc(db, RECEIPTS_COLLECTION, receiptId);
+      const receiptSnap = await transaction.get(receiptRef);
+      if (!receiptSnap.exists()) {
+        throw new Error('চালানটি ডাটাবেজে পাওয়া যায়নি');
+      }
+
+      const receipt = receiptSnap.data() as StockReceipt;
+      if (receipt.status !== 'pending') {
+        throw new Error('এই চালানটি ইতোমধ্যে প্রক্রিয়াকরণ করা হয়েছে');
+      }
+
+      const items = receipt.items || [];
+      const uniqueProductIds = Array.from(
+        new Set(items.map((it) => it.productId).filter(Boolean))
       );
 
-      let totalCost = 0;
+      const productSnaps = await Promise.all(
+        uniqueProductIds.map((pid) => transaction.get(doc(db, PRODUCTS_COLLECTION, pid)))
+      );
 
-      // 2. Perform calculations and updates
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        const snap = productSnaps[i];
-        if (!snap.exists()) {
+      const productState = new Map<string, { stock: number; cost: number; name: string }>();
+      uniqueProductIds.forEach((pid, idx) => {
+        const snap = productSnaps[idx];
+        if (snap.exists()) {
+          const p = snap.data() as Product;
+          productState.set(pid, {
+            stock: Number(p.stockCartons) || 0,
+            cost: Number(p.costPrice) || 0,
+            name: p.name,
+          });
+        }
+      });
+
+      // Compute new stock & WAC sequentially across receipt items
+      for (const item of items) {
+        const cur = productState.get(item.productId);
+        if (!cur) {
           throw new Error(`পণ্য পাওয়া যায়নি: ${item.productName}`);
         }
-
-        const currentProduct = snap.data() as Product;
-        const currentStock = currentProduct.stockCartons || 0;
-        const currentCost = currentProduct.costPrice || 0;
-
-        const newStock = currentStock + item.cartonQty;
-        // WAC Calculation
+        const addQty = Number(item.cartonQty) || 0;
+        const unitCost = Number(item.unitCost) || 0;
+        const newStock = Math.round((cur.stock + addQty) * 100) / 100;
         const newCostPrice =
           newStock > 0
-            ? Math.round(
-                (((currentStock * currentCost) + (item.cartonQty * item.unitCost)) / newStock) * 100
-              ) / 100
-            : item.unitCost;
+            ? Math.round((((cur.stock * cur.cost) + (addQty * unitCost)) / newStock) * 100) / 100
+            : unitCost;
 
-        totalCost += item.totalCost;
-
-        const pRef = doc(db, PRODUCTS_COLLECTION, item.productId);
-        transaction.update(pRef, {
-          stockCartons: newStock,
-          costPrice: newCostPrice,
-          updatedAt: new Date().toISOString(),
+        productState.set(item.productId, {
+          ...cur,
+          stock: newStock,
+          cost: newCostPrice,
         });
       }
 
-      // 3. Save receipt record
-      const receiptRef = doc(collection(db, RECEIPTS_COLLECTION));
-      const receiptData: StockReceipt = {
-        id: receiptRef.id,
-        supplierName,
-        invoiceRef,
-        receiptDate,
-        items,
-        totalCost,
-        note,
-        createdBy: userName,
-        createdAt: new Date().toISOString(),
-      };
-      transaction.set(receiptRef, receiptData);
+      // 2. ALL WRITES AFTER ALL READS
+      const now = new Date().toISOString();
+      for (const [pid, updated] of productState.entries()) {
+        transaction.update(doc(db, PRODUCTS_COLLECTION, pid), {
+          stockCartons: updated.stock,
+          costPrice: updated.cost,
+          updatedAt: now,
+        });
+      }
 
-      return receiptData;
+      transaction.update(receiptRef, {
+        status: 'approved',
+        approvedBy: adminName || 'অ্যাডমিন',
+        approvedAt: now,
+      });
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, RECEIPTS_COLLECTION);
+    handleFirestoreError(err, OperationType.WRITE, `${RECEIPTS_COLLECTION}/${receiptId}`);
+  }
+}
+
+/**
+ * Admin rejects a pending stock receipt without modifying warehouse product stock.
+ */
+export async function rejectStockReceipt(
+  receiptId: string,
+  adminName: string,
+  reason: string = ''
+): Promise<void> {
+  try {
+    await runTransaction(db, async (transaction) => {
+      const receiptRef = doc(db, RECEIPTS_COLLECTION, receiptId);
+      const receiptSnap = await transaction.get(receiptRef);
+      if (!receiptSnap.exists()) {
+        throw new Error('চালানটি ডাটাবেজে পাওয়া যায়নি');
+      }
+      const receipt = receiptSnap.data() as StockReceipt;
+      if (receipt.status !== 'pending') {
+        throw new Error('এই চালানটি ইতোমধ্যে প্রক্রিয়াকরণ করা হয়েছে');
+      }
+
+      transaction.update(receiptRef, {
+        status: 'rejected',
+        approvedBy: adminName || 'অ্যাডমিন',
+        approvedAt: new Date().toISOString(),
+        rejectionReason: (reason || '').trim(),
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `${RECEIPTS_COLLECTION}/${receiptId}`);
+  }
+}
+
+export async function deleteStockReceipt(receiptId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, RECEIPTS_COLLECTION, receiptId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${RECEIPTS_COLLECTION}/${receiptId}`);
   }
 }
 

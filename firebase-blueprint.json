@@ -47,7 +47,7 @@
     },
     "StockReceipt": {
       "title": "StockReceipt",
-      "description": "Inventory stock-in receipt from beverage companies",
+      "description": "Inventory stock-in receipt from beverage companies requiring Admin approval",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -57,7 +57,12 @@
         "items": { "type": "array" },
         "totalCost": { "type": "number" },
         "note": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "createdBy": { "type": "string", "maxLength": 128 },
+        "createdByEmail": { "type": "string", "maxLength": 128 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "maxLength": 64 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["supplierName", "receiptDate", "items", "totalCost"]

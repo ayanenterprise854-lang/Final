@@ -46,8 +46,13 @@ export interface StockReceipt {
   items: StockReceiptItem[];
   totalCost: number;
   note?: string;
+  status?: 'pending' | 'approved' | 'rejected';
   createdBy: string;
+  createdByEmail?: string;
   createdAt: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
 }
 
 export interface Customer {

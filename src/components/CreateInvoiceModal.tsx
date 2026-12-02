@@ -16,6 +16,7 @@ import {
   PackageX,
   Building2,
   User,
+  AlertTriangle,
 } from 'lucide-react';
 import { Product, Customer, Invoice, DiscountType } from '../types';
 import { createInvoice } from '../services/invoiceService';
@@ -94,6 +95,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdInvoice, setCreatedInvoice] = useState<Invoice | null>(null);
+  const [stockAlertPopup, setStockAlertPopup] = useState<{ title: string; message: string } | null>(null);
 
   useEffect(() => {
     if (customers.length > 0 && !customerId) {
@@ -123,7 +125,37 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
   if (!isOpen) return null;
 
   const handleProductSelect = (index: number, pId: string) => {
+    if (!pId) {
+      setLines((prev) => {
+        const next = [...prev];
+        next[index] = {
+          ...next[index],
+          productId: '',
+          unitPrice: 0,
+        };
+        return next;
+      });
+      return;
+    }
+
     const selectedProd = products.find((p) => p.id === pId);
+    if (selectedProd && (Number(selectedProd.stockCartons) || 0) <= 0) {
+      setStockAlertPopup({
+        title: 'পণ্যটি স্টকে নেই!',
+        message: `"${selectedProd.name}" (${selectedProd.sizeVariant}) পণ্যটি বর্তমানে গুদামে স্টকে নেই (০ কার্টন)। স্টকে না থাকায় এই পণ্য দিয়ে চালান তৈরি করা যাবে না।`,
+      });
+      setLines((prev) => {
+        const next = [...prev];
+        next[index] = {
+          ...next[index],
+          productId: '',
+          unitPrice: 0,
+        };
+        return next;
+      });
+      return;
+    }
+
     setLines((prev) => {
       const next = [...prev];
       next[index] = {
@@ -292,10 +324,25 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     }
     for (const [prodId, reqQty] of Object.entries(requiredByProduct)) {
       const prod = products.find((p) => p.id === prodId);
-      if (prod && prod.stockCartons < reqQty) {
-        setErrorMessage(
-          `অপর্যাপ্ত স্টক: ${prod.name} (বর্তমান স্টক: ${prod.stockCartons} কার্টন, মোট বিক্রয় চাওয়া হয়েছে: ${reqQty} কার্টন)`
-        );
+      if (!prod) {
+        setStockAlertPopup({
+          title: 'পণ্যটি স্টকে নেই!',
+          message: 'নির্বাচিত পণ্যটি গুদামের স্টক তালিকায় পাওয়া যায়নি।',
+        });
+        return;
+      }
+      if ((Number(prod.stockCartons) || 0) <= 0) {
+        setStockAlertPopup({
+          title: 'পণ্যটি স্টকে নেই!',
+          message: `"${prod.name}" (${prod.sizeVariant}) পণ্যটি বর্তমানে গুদামে স্টকে নেই (০ কার্টন)। স্টকে না থাকায় এই পণ্য দিয়ে চালান তৈরি করা যাবে না।`,
+        });
+        return;
+      }
+      if (prod.stockCartons < reqQty) {
+        setStockAlertPopup({
+          title: 'অপর্যাপ্ত স্টক!',
+          message: `"${prod.name}" পণ্যটির পর্যাপ্ত স্টক নেই। বর্তমান স্টক: ${toBengaliNumber(prod.stockCartons)} কার্টন, মোট বিক্রয় চাওয়া হয়েছে: ${toBengaliNumber(reqQty)} কার্টন।`,
+        });
         return;
       }
     }
@@ -632,7 +679,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
                           <option value="">ড্রিংক ব্র্যান্ড নির্বাচন করুন...</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.sizeVariant}) - স্টক: {p.stockCartons} কা. | ৳{p.salePrice}
+                              {p.name} ({p.sizeVariant}) - {p.stockCartons <= 0 ? 'স্টক নেই (০ কা.)' : `স্টক: ${p.stockCartons} কা.`} | ৳{p.salePrice}
                             </option>
                           ))}
                         </select>
@@ -1052,6 +1099,30 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
           </form>
         )}
       </div>
+
+      {/* Out-of-Stock Popup Alert */}
+      {stockAlertPopup && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border-2 border-rose-300 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-extrabold text-rose-800">{stockAlertPopup.title}</h3>
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">
+                {stockAlertPopup.message}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStockAlertPopup(null)}
+              className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl shadow-md transition text-sm cursor-pointer"
+            >
+              ঠিক আছে (বুঝেছি)
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

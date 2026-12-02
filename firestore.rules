@@ -131,7 +131,10 @@ service cloud.firestore {
 
     function isValidStockReceipt(data) {
       return data.keys().hasAll(['supplierName', 'receiptDate', 'items', 'totalCost'])
-        && data.keys().hasOnly(['id', 'supplierName', 'invoiceRef', 'receiptDate', 'items', 'totalCost', 'note', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'supplierName', 'invoiceRef', 'receiptDate', 'items', 'totalCost', 'note',
+          'status', 'createdBy', 'createdByEmail', 'approvedBy', 'approvedAt', 'rejectionReason', 'createdAt'
+        ])
         && isOptString(data, 'id', 128)
         && isReqString(data, 'supplierName', 1, 100)
         && isOptString(data, 'invoiceRef', 80)
@@ -140,7 +143,12 @@ service cloud.firestore {
         && data.items[0] is map
         && isReqNonNegNumber(data, 'totalCost')
         && isOptString(data, 'note', 300)
+        && (!('status' in data) || data.status in ['pending', 'approved', 'rejected'])
         && isOptString(data, 'createdBy', 128)
+        && isOptString(data, 'createdByEmail', 128)
+        && isOptString(data, 'approvedBy', 128)
+        && isOptString(data, 'approvedAt', 64)
+        && isOptString(data, 'rejectionReason', 300)
         && isOptString(data, 'createdAt', 64);
     }
 
@@ -365,7 +373,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 3. Products (View: Admin & Manager; Create/Update: Manager; Admin rollback stock on invoice delete & Admin delete)
+    // 3. Products (View: Admin & Manager; Create/Update: Manager; Admin updates stockCartons & WAC costPrice on receipt approval + Admin delete)
     match /products/{productId} {
       allow get: if canViewAllBusiness() && isValidId(productId);
       allow list: if canViewAllBusiness();
@@ -375,18 +383,24 @@ service cloud.firestore {
           'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt'
         ])) ||
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-          'stockCartons', 'updatedAt'
+          'stockCartons', 'costPrice', 'updatedAt'
         ]))
       );
       allow delete: if isAdmin() && isValidId(productId);
     }
 
-    // 4. Stock Receipts (View: Admin & Manager; Create: Manager; Delete: Admin)
+    // 4. Stock Receipts (View: Admin & Manager; Create pending: Manager; Approve/Reject update & Delete: Admin)
     match /stock_receipts/{receiptId} {
       allow get: if canViewAllBusiness() && isValidId(receiptId);
       allow list: if canViewAllBusiness();
-      allow create: if isManager() && isValidId(receiptId) && isValidStockReceipt(incoming());
-      allow update: if false;
+      allow create: if isManager() && isValidId(receiptId) && isValidStockReceipt(incoming())
+        && (!('status' in incoming()) || incoming().status == 'pending');
+      allow update: if isAdmin() && isValidId(receiptId) && isValidStockReceipt(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'approvedBy', 'approvedAt', 'rejectionReason'
+        ]);
       allow delete: if isAdmin() && isValidId(receiptId);
     }
 

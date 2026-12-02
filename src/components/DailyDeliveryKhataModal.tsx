@@ -70,6 +70,7 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successInvoice, setSuccessInvoice] = useState<Invoice | null>(null);
+  const [stockAlertPopup, setStockAlertPopup] = useState<{ title: string; message: string } | null>(null);
 
   // Reset & Initialize data whenever modal opens or editingInvoice changes
   useEffect(() => {
@@ -141,8 +142,36 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
 
   if (!isOpen) return null;
 
+  const getEffectiveAvailableStock = (productId: string): number => {
+    const prod = products.find((p) => p.id === productId);
+    const currentStock = Number(prod?.stockCartons) || 0;
+    if (!editingInvoice?.items) return currentStock;
+    const prevSold = editingInvoice.items
+      .filter((it) => it.productId === productId)
+      .reduce((sum, it) => {
+        const del = it.deliveryQty !== undefined ? it.deliveryQty : it.cartonQty;
+        const ret = it.returnQty !== undefined ? it.returnQty : (it.returnedQty || 0);
+        return sum + Math.max(0, del - ret);
+      }, 0);
+    return Math.round((currentStock + prevSold) * 100) / 100;
+  };
+
   // Products Row Updates (Decimals fully supported)
   const updateRow = (index: number, updates: Partial<KhataRowDraft>) => {
+    const targetRow = rows[index];
+    if (targetRow && updates.deliveryQty !== undefined && (parseFloat(String(updates.deliveryQty)) || 0) > 0) {
+      const targetProdId = updates.productId || targetRow.productId;
+      const prod = products.find((p) => p.id === targetProdId);
+      const avail = getEffectiveAvailableStock(targetProdId);
+      if (prod && avail <= 0) {
+        setStockAlertPopup({
+          title: 'পণ্যটি স্টকে নেই!',
+          message: `"${prod.name}" (${prod.sizeVariant}) পণ্যটি বর্তমানে গুদামে স্টকে নেই (০ কার্টন)। স্টকে না থাকায় এই পণ্য দিয়ে চালান তৈরি করা যাবে না।`,
+        });
+        return;
+      }
+    }
+
     setRows((prev) => {
       const next = [...prev];
       const cur = { ...next[index], ...updates };
@@ -175,6 +204,14 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
   const handleProductChange = (index: number, prodId: string) => {
     const prod = products.find((p) => p.id === prodId);
     if (!prod) return;
+    const avail = getEffectiveAvailableStock(prod.id);
+    if (avail <= 0) {
+      setStockAlertPopup({
+        title: 'পণ্যটি স্টকে নেই!',
+        message: `"${prod.name}" (${prod.sizeVariant}) পণ্যটি বর্তমানে গুদামে স্টকে নেই (০ কার্টন)। স্টকে না থাকায় এই পণ্য দিয়ে চালান তৈরি করা যাবে না।`,
+      });
+      return;
+    }
     updateRow(index, {
       productId: prod.id,
       productName: prod.name,
@@ -188,15 +225,22 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
       setErrorMessage('পণ্য তালিকা খালি — প্রথমে "পণ্য ও স্টক" মেনু থেকে পণ্য যোগ করুন।');
       return;
     }
-    const firstProd = products[0];
+    const availableProd = products.find((p) => (Number(p.stockCartons) || 0) > 0);
+    if (!availableProd) {
+      setStockAlertPopup({
+        title: 'কোনো পণ্য স্টকে নেই!',
+        message: 'বর্তমানে গুদামে কোনো পণ্যের স্টক নেই। প্রথমে "পণ্য ও স্টক" মেনু থেকে কোম্পানি চালান যুক্ত করে অ্যাডমিনের অনুমোদন নিন।',
+      });
+      return;
+    }
     const newRow: KhataRowDraft = {
-      productId: firstProd.id,
-      productName: firstProd.name,
-      sizeVariant: firstProd.sizeVariant || '',
+      productId: availableProd.id,
+      productName: availableProd.name,
+      sizeVariant: availableProd.sizeVariant || '',
       deliveryQty: 0,
       returnQty: 0,
       saleQty: 0,
-      unitPrice: firstProd.salePrice || 500,
+      unitPrice: availableProd.salePrice || 500,
       commissionPercent: 8,
       lineGross: 0,
       lineCommission: 0,
@@ -304,6 +348,39 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
         setErrorMessage(
           `"${r.productName}": ফেরত কার্টন (${r.returnQty}) ডেলিভারি কার্টনের (${r.deliveryQty}) চেয়ে বেশি হতে পারে না`
         );
+        return;
+      }
+      const avail = getEffectiveAvailableStock(r.productId);
+      if (avail <= 0) {
+        setStockAlertPopup({
+          title: 'পণ্যটি স্টকে নেই!',
+          message: `"${r.productName}" পণ্যটি বর্তমানে গুদামে স্টকে নেই (০ কার্টন)। স্টকে না থাকায় এই পণ্য দিয়ে চালান তৈরি করা যাবে না।`,
+        });
+        return;
+      }
+    }
+
+    // Combined sold qty validation per productId
+    const requiredSaleByProduct: Record<string, number> = {};
+    for (const r of activeRows) {
+      const sale = Math.max(0, Math.round(((parseFloat(String(r.deliveryQty)) || 0) - (parseFloat(String(r.returnQty)) || 0)) * 100) / 100);
+      requiredSaleByProduct[r.productId] = (requiredSaleByProduct[r.productId] || 0) + sale;
+    }
+    for (const [prodId, reqSaleQty] of Object.entries(requiredSaleByProduct)) {
+      const prod = products.find((p) => p.id === prodId);
+      const avail = getEffectiveAvailableStock(prodId);
+      if (!prod) {
+        setStockAlertPopup({
+          title: 'পণ্যটি স্টকে পাওয়া যায়নি!',
+          message: 'নির্বাচিত পণ্যটি গুদামের স্টক তালিকায় খুঁজে পাওয়া যায়নি।',
+        });
+        return;
+      }
+      if (reqSaleQty > avail) {
+        setStockAlertPopup({
+          title: 'পর্যাপ্ত স্টক নেই!',
+          message: `"${prod.name}" পণ্যটির পর্যাপ্ত স্টক নেই। বর্তমান স্টক: ${toBengaliNumber(avail)} কার্টন, কিন্তু আপনি ${toBengaliNumber(reqSaleQty)} কার্টন বিক্রির চালান করছেন।`,
+        });
         return;
       }
     }
@@ -554,24 +631,30 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
                                 onChange={(e) => handleProductChange(idx, e.target.value)}
                                 className="w-full p-1.5 border border-slate-300 rounded-lg bg-white font-medium text-xs text-slate-900"
                               >
-                                {products.map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name} ({p.sizeVariant}) - স্টক: {p.stockCartons} কা.
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <input
-                                type="text"
-                                value={row.productName}
-                                onChange={(e) => updateRow(idx, { productName: e.target.value })}
-                                placeholder="ড্রিংকের নাম ও সাইজ"
-                                className="w-full p-1.5 border border-slate-300 rounded-lg bg-white font-medium text-xs text-slate-900"
-                              />
-                            )}
-                            <span className="text-[10px] text-slate-500 pl-1">
-                              স্টক: <strong className="text-slate-800">{currentStock} কা.</strong>
-                            </span>
+                                  {products.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name} ({p.sizeVariant}) - {p.stockCartons <= 0 ? 'স্টক নেই (০ কা.)' : `স্টক: ${p.stockCartons} কা.`}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={row.productName}
+                                  onChange={(e) => updateRow(idx, { productName: e.target.value })}
+                                  placeholder="ড্রিংকের নাম ও সাইজ"
+                                  className="w-full p-1.5 border border-slate-300 rounded-lg bg-white font-medium text-xs text-slate-900"
+                                />
+                              )}
+                              <span className={`text-[10px] pl-1 ${currentStock <= 0 ? 'text-rose-600 font-bold' : 'text-slate-500'}`}>
+                                {currentStock <= 0 ? (
+                                  <span>⚠️ স্টক নেই (০ কা.)</span>
+                                ) : (
+                                  <>
+                                    স্টক: <strong className="text-slate-800">{currentStock} কা.</strong>
+                                  </>
+                                )}
+                              </span>
                           </td>
 
                           {/* ডেলিভারি (দশমিক সাপোর্ট) */}
@@ -925,6 +1008,30 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
           </form>
         )}
       </div>
+
+      {/* Out-of-Stock Popup Alert */}
+      {stockAlertPopup && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border-2 border-rose-300 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-extrabold text-rose-800">{stockAlertPopup.title}</h3>
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">
+                {stockAlertPopup.message}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStockAlertPopup(null)}
+              className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl shadow-md transition text-sm cursor-pointer"
+            >
+              ঠিক আছে (বুঝেছি)
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Package, ShieldAlert, LogOut, Loader2, Lock, CheckCircle2, Eye, ShieldCheck, Wine } from 'lucide-react';
+import { Package, ShieldAlert, LogOut, Loader2, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export const LoginScreen: React.FC<{ unauthorized?: boolean }> = ({ unauthorized = false }) => {
@@ -74,32 +74,6 @@ export const LoginScreen: React.FC<{ unauthorized?: boolean }> = ({ unauthorized
         </div>
 
         <div className="p-6 sm:p-7 space-y-5">
-          <div className="space-y-2.5 text-xs bg-slate-50 p-4 rounded-2xl border border-slate-200">
-            <div className="font-bold text-slate-800 flex items-center gap-1.5 text-xs">
-              <Lock className="w-4 h-4 text-amber-600" />
-              <span>নিরাপদ ৩-স্তরের ইউজার অ্যাক্সেস সিস্টেম</span>
-            </div>
-            <div className="space-y-1.5 text-slate-600">
-              <div className="flex items-center gap-2">
-                <Eye className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                <span>
-                  <strong className="text-slate-800">অ্যাডমিন:</strong> সব হিসাব ও রিপোর্ট দেখতে পারবেন (View Only)
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                <span>
-                  <strong className="text-slate-800">ম্যানেজার:</strong> অ্যাপের সকল এন্ট্রি, এডিট ও হিসাব পরিচালনা
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Wine className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                <span>
-                  <strong className="text-slate-800">ডেলিভারি ম্যান:</strong> শুধুমাত্র আরজিবি (RGB) বোতল এন্ট্রি
-                </span>
-              </div>
-            </div>
-          </div>
 
           {(localError || authError) && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">

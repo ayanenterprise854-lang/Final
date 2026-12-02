@@ -811,6 +811,23 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         });
       }
 
+      // Enforce non-zero and sufficient stock for every delivered product
+      for (const [pid, soldQty] of stockDeductionByProductId.entries()) {
+        const product = productMap.get(pid);
+        if (!product) continue;
+        const availableStock = Number(product.stockCartons) || 0;
+        if (availableStock <= 0) {
+          throw new Error(
+            `"${product.name}" পণ্যটি বর্তমানে স্টকে নেই (০ কার্টন)। স্টক ছাড়া চালান তৈরি করা যাবে না।`
+          );
+        }
+        if (soldQty > availableStock) {
+          throw new Error(
+            `অপর্যাপ্ত স্টক: ${product.name} (বর্তমান স্টক: ${availableStock} কার্টন, চাওয়া হয়েছে: ${soldQty} কার্টন)`
+          );
+        }
+      }
+
       calculatedGross = Math.round(calculatedGross * 100) / 100;
       calculatedCommission = Math.round(calculatedCommission * 100) / 100;
       const subTotal = Math.max(0, Math.round((calculatedGross - calculatedCommission) * 100) / 100);
@@ -1213,7 +1230,22 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
         note: note !== undefined ? note : existingInvoice.note,
       };
 
-      // 2. ALL WRITES AFTER ALL READS
+      // 2. Validate stock deltas BEFORE any writes
+      for (const pid of uniqueProductIds) {
+        const product = productMap.get(pid);
+        if (!product) continue;
+        const oldQty = oldSoldByProduct.get(pid) || 0;
+        const newQty = newSoldByProduct.get(pid) || 0;
+        const stockDiff = Math.round((newQty - oldQty) * 100) / 100;
+        const currentStock = Number(product.stockCartons) || 0;
+        if (stockDiff > 0 && currentStock - stockDiff < 0) {
+          throw new Error(
+            `"${product.name}" পণ্যটির পর্যাপ্ত স্টক নেই (অতিরিক্ত চাওয়া হয়েছে: ${stockDiff} কার্টন, গুদামে আছে: ${currentStock} কার্টন)।`
+          );
+        }
+      }
+
+      // 3. ALL WRITES AFTER ALL READS
       for (const pid of uniqueProductIds) {
         const product = productMap.get(pid);
         if (!product) continue;
