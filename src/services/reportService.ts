@@ -11,6 +11,12 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { Expense, DamageRecord, StaffCommission, ProfitLossReport } from '../types';
 import { getInvoices, getReturns } from './invoiceService';
+import {
+  DEMO_MODE,
+  readDemoCollection,
+  mutateDemoDb,
+  generateDemoId,
+} from '../demo/demoStore';
 
 const EXPENSES_COLLECTION = 'expenses';
 const DAMAGES_COLLECTION = 'damages';
@@ -19,6 +25,17 @@ const COMMISSIONS_COLLECTION = 'commissions';
 export async function addExpense(
   expenseData: Omit<Expense, 'id' | 'createdAt'>
 ): Promise<Expense> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const newExpense: Expense = {
+        id: generateDemoId('exp'),
+        ...expenseData,
+        createdAt: new Date().toISOString(),
+      };
+      dbData.expenses.unshift(newExpense);
+      return newExpense;
+    });
+  }
   try {
     const expenseRef = doc(collection(db, EXPENSES_COLLECTION));
     const now = new Date().toISOString();
@@ -35,6 +52,11 @@ export async function addExpense(
 }
 
 export async function getExpenses(): Promise<Expense[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('expenses').sort((a, b) =>
+      (b.expenseDate || '').localeCompare(a.expenseDate || '')
+    );
+  }
   try {
     const q = query(collection(db, EXPENSES_COLLECTION), orderBy('expenseDate', 'desc'));
     const snapshot = await getDocs(q);
@@ -45,6 +67,12 @@ export async function getExpenses(): Promise<Expense[]> {
 }
 
 export async function deleteExpense(expenseId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      dbData.expenses = dbData.expenses.filter((e) => e.id !== expenseId);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, EXPENSES_COLLECTION, expenseId));
   } catch (err) {
@@ -55,6 +83,17 @@ export async function deleteExpense(expenseId: string): Promise<void> {
 export async function addDamageRecord(
   damageData: Omit<DamageRecord, 'id' | 'createdAt'>
 ): Promise<DamageRecord> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const newDamage: DamageRecord = {
+        id: generateDemoId('dmg'),
+        ...damageData,
+        createdAt: new Date().toISOString(),
+      };
+      dbData.damages.unshift(newDamage);
+      return newDamage;
+    });
+  }
   try {
     const damageRef = doc(collection(db, DAMAGES_COLLECTION));
     const now = new Date().toISOString();
@@ -71,6 +110,11 @@ export async function addDamageRecord(
 }
 
 export async function getDamages(): Promise<DamageRecord[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('damages').sort((a, b) =>
+      (b.damageDate || '').localeCompare(a.damageDate || '')
+    );
+  }
   try {
     const q = query(collection(db, DAMAGES_COLLECTION), orderBy('damageDate', 'desc'));
     const snapshot = await getDocs(q);
@@ -81,6 +125,12 @@ export async function getDamages(): Promise<DamageRecord[]> {
 }
 
 export async function deleteDamageRecord(damageId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      dbData.damages = dbData.damages.filter((d) => d.id !== damageId);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, DAMAGES_COLLECTION, damageId));
   } catch (err) {
@@ -89,6 +139,11 @@ export async function deleteDamageRecord(damageId: string): Promise<void> {
 }
 
 export async function getCommissions(): Promise<StaffCommission[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('commissions').sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }
   try {
     const q = query(collection(db, COMMISSIONS_COLLECTION), orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);
@@ -99,6 +154,12 @@ export async function getCommissions(): Promise<StaffCommission[]> {
 }
 
 export async function deleteCommission(commissionId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      dbData.commissions = dbData.commissions.filter((c) => c.id !== commissionId);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, COMMISSIONS_COLLECTION, commissionId));
   } catch (err) {
@@ -122,8 +183,9 @@ export async function calculateProfitLoss(
     getCommissions(),
   ]);
 
-  // Filter by date if specified
+  // Filter by date if specified and exclude unconfirmed draft chalans
   const filteredInvoices = invoices.filter((inv) => {
+    if (inv.isDraft || inv.status === 'draft') return false;
     const d = (inv.deliveryDate || inv.createdAt).slice(0, 10);
     if (startDateStr && d < startDateStr) return false;
     if (endDateStr && d > endDateStr) return false;

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Package, ShieldAlert, LogOut, Loader2, CheckCircle2 } from 'lucide-react';
+import { Package, ShieldAlert, LogOut, Loader2, CheckCircle2, PlayCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { isDemoSeededFromMain } from '../demo/demoStore';
 
 export const LoginScreen: React.FC<{ unauthorized?: boolean }> = ({ unauthorized = false }) => {
-  const { currentUser, signInWithGoogle, logout, authError } = useAuth();
+  const { currentUser, signInWithGoogle, enterDemoMode, logout, authError } = useAuth();
   const [signingIn, setSigningIn] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -47,14 +48,25 @@ export const LoginScreen: React.FC<{ unauthorized?: boolean }> = ({ unauthorized
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={logout}
-            className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl shadow-md transition cursor-pointer text-sm"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>অন্য জিমেইল দিয়ে লগইন করুন (লগআউট)</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={logout}
+              className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl shadow-md transition cursor-pointer text-sm"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>অন্য জিমেইল দিয়ে লগইন করুন (লগআউট)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={enterDemoMode}
+              className="w-full flex items-center justify-center gap-2 py-3 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-sm transition cursor-pointer text-sm"
+            >
+              <PlayCircle className="w-4 h-4" />
+              <span>ডেমো ইউজার হিসেবে চালিয়ে যান</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -117,9 +129,31 @@ export const LoginScreen: React.FC<{ unauthorized?: boolean }> = ({ unauthorized
             )}
           </button>
 
-          <p className="text-[11px] text-center text-slate-400 flex items-center justify-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            <span>শুধুমাত্র অনুমোদিত ৩ জন ইউজারের জন্য সংরক্ষিত</span>
+          <div className="relative flex items-center py-0.5">
+            <div className="flex-grow border-t border-slate-200" />
+            <span className="shrink mx-3 text-[11px] font-semibold text-slate-400">অথবা</span>
+            <div className="flex-grow border-t border-slate-200" />
+          </div>
+
+          <button
+            type="button"
+            onClick={enterDemoMode}
+            disabled={signingIn}
+            className="w-full flex items-center justify-center gap-2.5 py-3.5 px-4 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold rounded-2xl shadow-md transition disabled:opacity-60 cursor-pointer text-sm border border-amber-400"
+          >
+            <PlayCircle className="w-5 h-5 shrink-0" />
+            <span>ডেমো ইউজার হিসেবে প্রবেশ করুন (ইমেইল লাগবে না)</span>
+          </button>
+
+          <p className="text-[11px] text-center text-slate-500 leading-relaxed">
+            {isDemoSeededFromMain()
+              ? 'মূল ডেটা একবার ডেমো অ্যাকাউন্টে কপি হয়ে গেছে। এখন থেকে মূল ও ডেমো ডেটা সম্পূর্ণ আলাদা থাকবে।'
+              : 'প্রথমবার Admin বা Manager দিয়ে লগইন করলেই মূল ডেটা একবারের জন্য ডেমোতে কপি হয়ে যাবে; এরপর থেকে মূল ও ডেমো ডেটা সম্পূর্ণ আলাদা থাকবে।'}
+          </p>
+
+          <p className="text-[11px] text-center text-slate-400 flex items-center justify-center gap-1 pt-1 border-t border-slate-100">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>মূল সিস্টেম অনুমোদিত ৩ জন ইউজারের (Admin, Manager, DSR) জন্য সংরক্ষিত</span>
           </p>
         </div>
       </div>

@@ -9,6 +9,12 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { RGBRecord, RGBShopSummary, Customer } from '../types';
+import {
+  DEMO_MODE,
+  readDemoCollection,
+  mutateDemoDb,
+  generateDemoId,
+} from '../demo/demoStore';
 
 const RGB_COLLECTION = 'rgb_records';
 
@@ -41,6 +47,32 @@ export async function recordRGBTransaction(data: {
   note?: string;
   recordedBy: string;
 }): Promise<RGBRecord> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const record: RGBRecord = {
+        id: generateDemoId('rgb'),
+        customerId: data.customerId || '',
+        customerShop: data.customerShop || '',
+        customerName: data.customerName || data.customerShop || '',
+        customerPhone: data.customerPhone || '',
+        isCustomCustomer: !!data.isCustomCustomer,
+        action: data.action,
+        bottleType: data.bottleType || COMMON_RGB_BOTTLE_TYPES[0],
+        cases: Number(data.cases) || 0,
+        looseBottles: Number(data.looseBottles) || 0,
+        depositAmount: Math.round((Number(data.depositAmount) || 0) * 100) / 100,
+        depositRefund: Math.round((Number(data.depositRefund) || 0) * 100) / 100,
+        date: data.date,
+        invoiceId: data.invoiceId || '',
+        invoiceNumber: data.invoiceNumber || '',
+        note: data.note || '',
+        recordedBy: data.recordedBy || 'ডেমো ইউজার',
+        createdAt: new Date().toISOString(),
+      };
+      dbData.rgb_records.unshift(record);
+      return record;
+    });
+  }
   try {
     const docRef = doc(collection(db, RGB_COLLECTION));
     const record: RGBRecord = {
@@ -71,6 +103,11 @@ export async function recordRGBTransaction(data: {
 }
 
 export async function getRGBRecords(): Promise<RGBRecord[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('rgb_records').sort((a, b) =>
+      (b.date || '').localeCompare(a.date || '')
+    );
+  }
   try {
     const q = query(collection(db, RGB_COLLECTION), orderBy('date', 'desc'));
     const snap = await getDocs(q);
@@ -81,6 +118,12 @@ export async function getRGBRecords(): Promise<RGBRecord[]> {
 }
 
 export async function deleteRGBRecord(id: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      dbData.rgb_records = dbData.rgb_records.filter((r) => r.id !== id);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, RGB_COLLECTION, id));
   } catch (err) {

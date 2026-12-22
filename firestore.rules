@@ -115,8 +115,10 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['name', 'brand', 'sizeVariant', 'costPrice', 'salePrice', 'stockCartons'])
-        && data.keys().hasOnly(['id', 'name', 'brand', 'sizeVariant', 'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'productCode', 'productCodeEdited', 'name', 'brand', 'sizeVariant', 'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'createdAt', 'updatedAt'])
         && isOptString(data, 'id', 128)
+        && isOptString(data, 'productCode', 40)
+        && (!('productCodeEdited' in data) || data.productCodeEdited is bool)
         && isReqString(data, 'name', 1, 100)
         && isReqString(data, 'brand', 1, 80)
         && isReqString(data, 'sizeVariant', 1, 50)
@@ -190,10 +192,13 @@ service cloud.firestore {
           'customerId', 'customerName', 'customerShop', 'customerPhone', 'isCustomCustomer',
           'items', 'inlineReturns', 'inlineReturnCredit',
           'grossTotal', 'totalDiscount', 'totalCommission', 'netTotal',
-          'damageDeduction', 'expenseDeduction', 'customerDuesTotal',
+          'damageDeduction', 'expenseDeduction',
+          'rgbDepositReceived', 'rgbDepositRefunded', 'rgbDepositNote',
+          'customerDuesTotal',
           'paidAmount', 'dueAmount', 'deliveryStaffId', 'deliveryStaffName',
-          'commissionAmount', 'status', 'returnCount', 'returnTotalCredit',
-          'netAfterReturns', 'note', 'createdAt', 'createdBy', 'updatedAt'
+          'commissionAmount', 'status', 'isDraft', 'confirmedAt', 'draftDamages',
+          'returnCount', 'returnTotalCredit', 'netAfterReturns', 'note',
+          'createdAt', 'createdBy', 'updatedAt'
         ])
         && isOptString(data, 'id', 128)
         && isReqString(data, 'invoiceNumber', 1, 50)
@@ -215,13 +220,19 @@ service cloud.firestore {
         && isReqNonNegNumber(data, 'netTotal')
         && isOptNonNegNumber(data, 'damageDeduction')
         && isOptNonNegNumber(data, 'expenseDeduction')
+        && isOptNonNegNumber(data, 'rgbDepositReceived')
+        && isOptNonNegNumber(data, 'rgbDepositRefunded')
+        && isOptString(data, 'rgbDepositNote', 200)
         && isOptNonNegNumber(data, 'customerDuesTotal')
         && isOptNonNegNumber(data, 'paidAmount')
         && isOptNonNegNumber(data, 'dueAmount')
         && isOptString(data, 'deliveryStaffId', 128)
         && isOptString(data, 'deliveryStaffName', 100)
         && isOptNonNegNumber(data, 'commissionAmount')
-        && data.status in ['paid', 'partial', 'unpaid', 'returned']
+        && data.status in ['paid', 'partial', 'unpaid', 'returned', 'draft']
+        && (!('isDraft' in data) || data.isDraft is bool)
+        && isOptString(data, 'confirmedAt', 64)
+        && (!('draftDamages' in data) || (data.draftDamages is list && data.draftDamages.size() <= 100 && (data.draftDamages.size() == 0 || data.draftDamages[0] is map)))
         && isOptNonNegNumber(data, 'returnCount')
         && isOptNonNegNumber(data, 'returnTotalCredit')
         && isOptNonNegNumber(data, 'netAfterReturns')
@@ -373,18 +384,39 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 3. Products (View: Admin & Manager; Create/Update: Manager; Admin updates stockCartons & WAC costPrice on receipt approval + Admin delete)
+    // 3. Products (View: Admin & Manager; Create: Manager; Full details edit: Admin; Price/Stock & 1-time code edit: Manager; Delete: Admin)
     match /products/{productId} {
       allow get: if canViewAllBusiness() && isValidId(productId);
       allow list: if canViewAllBusiness();
       allow create: if isManager() && isValidId(productId) && isValidProduct(incoming());
       allow update: if isValidId(productId) && isValidProduct(incoming()) && (
-        (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
-          'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt'
-        ])) ||
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-          'stockCartons', 'costPrice', 'updatedAt'
-        ]))
+          'productCode', 'productCodeEdited', 'name', 'brand', 'sizeVariant',
+          'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt'
+        ]) && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['productCode'])
+          || !('productCode' in existing())
+          || existing().productCode == ''
+          || !('productCodeEdited' in existing())
+          || existing().productCodeEdited == false
+        ) && (
+          !('productCodeEdited' in existing())
+          || existing().productCodeEdited == false
+          || incoming().productCodeEdited == true
+        )) ||
+        (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt', 'productCode', 'productCodeEdited'
+        ]) && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['productCode'])
+          || !('productCode' in existing())
+          || existing().productCode == ''
+          || !('productCodeEdited' in existing())
+          || existing().productCodeEdited == false
+        ) && (
+          !('productCodeEdited' in existing())
+          || existing().productCodeEdited == false
+          || incoming().productCodeEdited == true
+        ))
       );
       allow delete: if isAdmin() && isValidId(productId);
     }
@@ -438,9 +470,11 @@ service cloud.firestore {
         (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
           'items', 'deliveryDate', 'vanName', 'deliveryStaffName',
           'grossTotal', 'totalDiscount', 'totalCommission', 'netTotal',
-          'damageDeduction', 'expenseDeduction', 'paidAmount', 'dueAmount',
-          'commissionAmount', 'status', 'returnCount', 'returnTotalCredit',
-          'netAfterReturns', 'note', 'updatedAt'
+          'damageDeduction', 'expenseDeduction',
+          'rgbDepositReceived', 'rgbDepositRefunded', 'rgbDepositNote',
+          'paidAmount', 'dueAmount',
+          'commissionAmount', 'status', 'isDraft', 'confirmedAt', 'draftDamages',
+          'returnCount', 'returnTotalCredit', 'netAfterReturns', 'note', 'updatedAt'
         ])) ||
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
           'paidAmount', 'dueAmount', 'status', 'updatedAt'

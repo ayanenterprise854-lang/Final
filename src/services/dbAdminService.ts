@@ -1,5 +1,6 @@
 import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { DEMO_MODE, clearDemoDatabase } from '../demo/demoStore';
 
 const COLLECTIONS_TO_CLEAR = [
   'invoices',
@@ -19,6 +20,11 @@ const COLLECTIONS_TO_CLEAR = [
  * Completely purges all business data from Firestore while keeping user roles intact.
  */
 export async function clearAllDatabaseData(): Promise<{ success: boolean; deletedCounts: Record<string, number> }> {
+  if (DEMO_MODE) {
+    const deletedCounts = clearDemoDatabase();
+    return { success: true, deletedCounts };
+  }
+
   const deletedCounts: Record<string, number> = {};
 
   try {

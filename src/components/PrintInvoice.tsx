@@ -1,14 +1,26 @@
 import React from 'react';
 import { X, Printer } from 'lucide-react';
-import { Invoice } from '../types';
+import { Invoice, Expense, DamageRecord, Payment } from '../types';
 import { formatBDT, formatBengaliDate, toBengaliNumber } from '../utils/bengaliUtils';
+import { computeDailyIncomeExpenseSummary } from '../utils/dailyLedgerUtils';
 
 interface PrintInvoiceProps {
   invoice: Invoice | null;
+  expenses?: Expense[];
+  damages?: DamageRecord[];
+  invoices?: Invoice[];
+  payments?: Payment[];
   onClose: () => void;
 }
 
-export const PrintInvoice: React.FC<PrintInvoiceProps> = ({ invoice, onClose }) => {
+export const PrintInvoice: React.FC<PrintInvoiceProps> = ({
+  invoice,
+  expenses = [],
+  damages = [],
+  invoices = [],
+  payments = [],
+  onClose,
+}) => {
   // Listen for Escape key to easily go back (hook unconditionally before early return)
   React.useEffect(() => {
     if (!invoice) return;
@@ -38,6 +50,14 @@ export const PrintInvoice: React.FC<PrintInvoiceProps> = ({ invoice, onClose }) 
     0
   );
   const totalSaleCartons = invoice.items.reduce((sum, item) => sum + item.cartonQty, 0);
+  const chalanDateKey = (invoice.deliveryDate || invoice.createdAt || '').slice(0, 10);
+  const sameDayLedger = computeDailyIncomeExpenseSummary({
+    targetDate: chalanDateKey,
+    invoices: invoices.length > 0 ? invoices : [invoice],
+    expenses,
+    damages,
+    payments,
+  });
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-start p-2 sm:p-6 overflow-y-auto print:p-0 print:bg-white print:static">
@@ -195,6 +215,23 @@ export const PrintInvoice: React.FC<PrintInvoiceProps> = ({ invoice, onClose }) 
                   <span className="font-bold">- {formatBDT(invoice.expenseDeduction)}</span>
                 </div>
               ) : null}
+              {invoice.rgbDepositReceived && invoice.rgbDepositReceived > 0 ? (
+                <div className="flex justify-between text-emerald-800 font-semibold">
+                  <span>RGB বোতল জামানত গ্রহণ (+):</span>
+                  <span className="font-bold">+ {formatBDT(invoice.rgbDepositReceived)}</span>
+                </div>
+              ) : null}
+              {invoice.rgbDepositRefunded && invoice.rgbDepositRefunded > 0 ? (
+                <div className="flex justify-between text-rose-700 font-semibold">
+                  <span>RGB বোতল জামানত ফেরত (-):</span>
+                  <span className="font-bold">- {formatBDT(invoice.rgbDepositRefunded)}</span>
+                </div>
+              ) : null}
+              {invoice.rgbDepositNote ? (
+                <div className="text-[10px] text-purple-900 bg-purple-50 border border-purple-200 px-2 py-1 rounded">
+                  জামানত নোট: {invoice.rgbDepositNote}
+                </div>
+              ) : null}
               <div className="flex justify-between border-t-2 border-slate-900 pt-1 text-sm font-extrabold text-slate-950">
                 <span>সর্বমোট প্রদেয় (নিট):</span>
                 <span className="text-emerald-800">{formatBDT(invoice.netTotal)}</span>
@@ -209,6 +246,42 @@ export const PrintInvoice: React.FC<PrintInvoiceProps> = ({ invoice, onClose }) 
               </div>
             </div>
           </div>
+
+          {/* Same-day Income & Expense Summary on Printed Chalan */}
+          {sameDayLedger.hasAnyActivity && (
+            <div className="border border-slate-400 rounded-xl overflow-hidden text-[11px] bg-slate-50/70">
+              <div className="bg-slate-800 text-white px-3 py-1.5 font-bold flex items-center justify-between">
+                <span>ঐ দিনের আয়-ব্যয় হিসাব ({formatBengaliDate(chalanDateKey)})</span>
+                <span>নেট ক্যাশ: {formatBDT(sameDayLedger.netCashBalance)}</span>
+              </div>
+              <div className="p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="bg-white p-2 rounded border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">মোট নগদ আয়</span>
+                  <strong className="text-emerald-800">{formatBDT(sameDayLedger.totalCashIn)}</strong>
+                </div>
+                <div className="bg-white p-2 rounded border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">পরিচালন খরচ ({toBengaliNumber(sameDayLedger.expenses.length)} টি)</span>
+                  <strong className="text-rose-700">- {formatBDT(sameDayLedger.totalExpenses)}</strong>
+                </div>
+                <div className="bg-white p-2 rounded border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">RGB জামানত (গ্রহণ/ফেরত)</span>
+                  <strong className="text-slate-900">
+                    +{formatBDT(sameDayLedger.totalRgbDepositReceived)} / -{formatBDT(sameDayLedger.totalRgbDepositRefunded)}
+                  </strong>
+                </div>
+                <div className="bg-white p-2 rounded border border-slate-200">
+                  <span className="block text-[10px] text-slate-500">মোট ড্যামেজ ক্ষতি</span>
+                  <strong className="text-amber-800">{formatBDT(sameDayLedger.totalDamages)}</strong>
+                </div>
+              </div>
+              {sameDayLedger.expenses.length > 0 && (
+                <div className="px-2.5 pb-2 text-[10px] text-slate-700">
+                  <strong>খরচের বিবরণ: </strong>
+                  {sameDayLedger.expenses.map((e) => `${e.description || e.categoryBangla || e.category} (${formatBDT(e.amount)})`).join(' • ')}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Signatures */}
           <div className="pt-8 border-t border-slate-300 grid grid-cols-2 gap-8 text-xs text-center text-slate-600">

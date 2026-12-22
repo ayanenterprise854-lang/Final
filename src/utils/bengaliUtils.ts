@@ -127,3 +127,112 @@ export const EXPENSE_CATEGORIES: { key: string; label: string }[] = [
   { key: 'maintenance', label: 'গাড়ি ও গুদাম রক্ষণাবেক্ষণ' },
   { key: 'other', label: 'বিবিধ খরচ' },
 ];
+
+export const EDIT_LOCK_HOURS = 24;
+const EDIT_LOCK_MS = EDIT_LOCK_HOURS * 60 * 60 * 1000;
+
+/**
+ * Finds the next sequential product code (e.g., PRD-001, PRD-002...)
+ */
+export function generateNextProductCode(
+  products: { productCode?: string }[]
+): string {
+  let maxNum = 0;
+  for (const p of products) {
+    const code = (p.productCode || '').trim().toUpperCase();
+    const match = /^PRD-(\d+)$/.exec(code);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `PRD-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+/**
+ * Returns the product's code if stored, otherwise a deterministic fallback code.
+ */
+export function getDisplayProductCode(
+  product: { productCode?: string; id?: string } | undefined | null,
+  fallbackIndex?: number
+): string {
+  if (!product) return '';
+  if (product.productCode && product.productCode.trim()) {
+    return product.productCode.trim().toUpperCase();
+  }
+  if (typeof fallbackIndex === 'number' && fallbackIndex >= 0) {
+    return `PRD-${String(fallbackIndex + 1).padStart(3, '0')}`;
+  }
+  return '';
+}
+
+/**
+ * Returns true if an invoice is still saved as a draft (not confirmed).
+ */
+export function isInvoiceDraft(
+  inv: { isDraft?: boolean; status?: string } | undefined | null
+): boolean {
+  if (!inv) return false;
+  return Boolean(inv.isDraft || inv.status === 'draft');
+}
+
+/**
+ * Returns true when a confirmed invoice is older than 24 hours and can no longer be edited.
+ * Draft invoices are never locked.
+ */
+export function isInvoiceEditLocked(
+  inv: { isDraft?: boolean; status?: string; confirmedAt?: string; createdAt?: string } | undefined | null
+): boolean {
+  if (!inv || isInvoiceDraft(inv)) return false;
+  const baseTs = inv.confirmedAt || inv.createdAt;
+  if (!baseTs) return false;
+  const ts = new Date(baseTs).getTime();
+  if (isNaN(ts)) return false;
+  return Date.now() - ts >= EDIT_LOCK_MS;
+}
+
+/**
+ * Returns a Bengali label for how much edit time remains on a confirmed invoice (e.g., "১৮ ঘণ্টা ৩০ মিনিট বাকি").
+ * Returns null if draft or already locked.
+ */
+export function getInvoiceRemainingEditLabel(
+  inv: { isDraft?: boolean; status?: string; confirmedAt?: string; createdAt?: string } | undefined | null
+): string | null {
+  if (!inv || isInvoiceDraft(inv)) return null;
+  const baseTs = inv.confirmedAt || inv.createdAt;
+  if (!baseTs) return null;
+  const ts = new Date(baseTs).getTime();
+  if (isNaN(ts)) return null;
+  const remainingMs = EDIT_LOCK_MS - (Date.now() - ts);
+  if (remainingMs <= 0) return null;
+  const totalMinutes = Math.ceil(remainingMs / (60 * 1000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) {
+    return `${toBengaliNumber(hours)} ঘণ্টা ${toBengaliNumber(minutes)} মিনিট বাকি`;
+  }
+  if (hours > 0) {
+    return `${toBengaliNumber(hours)} ঘণ্টা বাকি`;
+  }
+  return `${toBengaliNumber(minutes)} মিনিট বাকি`;
+}
+
+/**
+ * Generates an array of YYYY-MM-DD strings from startDate up to endDate (inclusive).
+ */
+export function getDateRangeList(startDate: string, endDate: string): string[] {
+  const result: string[] = [];
+  const start = parseLocalDate(startDate);
+  const end = parseLocalDate(endDate);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) return result;
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const limitDate = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+  let guard = 0;
+  while (cursor <= limitDate && guard < 400) {
+    result.push(getLocalISODate(cursor));
+    cursor.setDate(cursor.getDate() + 1);
+    guard += 1;
+  }
+  return result;
+}
+

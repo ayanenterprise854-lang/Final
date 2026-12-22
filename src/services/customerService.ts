@@ -11,12 +11,21 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { Customer, Payment, CustomerDueRecord } from '../types';
+import {
+  DEMO_MODE,
+  readDemoCollection,
+  mutateDemoDb,
+  generateDemoId,
+} from '../demo/demoStore';
 
 const CUSTOMERS_COLLECTION = 'customers';
 const PAYMENTS_COLLECTION = 'payments';
 const CUSTOMER_DUES_COLLECTION = 'customer_dues';
 
 export async function getCustomers(): Promise<Customer[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('customers').sort((a, b) => a.name.localeCompare(b.name));
+  }
   try {
     const q = query(collection(db, CUSTOMERS_COLLECTION), orderBy('name'));
     const snapshot = await getDocs(q);
@@ -30,6 +39,9 @@ export async function getCustomers(): Promise<Customer[]> {
 }
 
 export async function getCustomer(customerId: string): Promise<Customer | null> {
+  if (DEMO_MODE) {
+    return readDemoCollection('customers').find((c) => c.id === customerId) || null;
+  }
   try {
     const snap = await getDoc(doc(db, CUSTOMERS_COLLECTION, customerId));
     if (snap.exists()) {
@@ -46,6 +58,25 @@ export async function addCustomer(
     initialDue?: number;
   }
 ): Promise<Customer> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const now = new Date().toISOString();
+      const newCustomer: Customer = {
+        id: generateDemoId('cust'),
+        name: (data.name || '').trim() || (data.shopName || '').trim() || 'দোকানদার',
+        shopName: (data.shopName || '').trim() || 'সাধারণ দোকান',
+        phone: (data.phone || '').trim(),
+        address: (data.address || '').trim(),
+        dueBalance: Number(data.initialDue) || 0,
+        totalBilled: Number(data.initialDue) || 0,
+        totalPaid: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+      dbData.customers.push(newCustomer);
+      return newCustomer;
+    });
+  }
   try {
     const customerRef = doc(collection(db, CUSTOMERS_COLLECTION));
     const now = new Date().toISOString();
@@ -72,6 +103,18 @@ export async function updateCustomer(
   customerId: string,
   updates: Partial<Omit<Customer, 'id' | 'createdAt'>>
 ): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      const idx = dbData.customers.findIndex((c) => c.id === customerId);
+      if (idx === -1) throw new Error('দোকানদার / কাস্টমার পাওয়া যায়নি');
+      dbData.customers[idx] = {
+        ...dbData.customers[idx],
+        ...updates,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    return;
+  }
   try {
     const customerRef = doc(db, CUSTOMERS_COLLECTION, customerId);
     await updateDoc(customerRef, {
@@ -84,6 +127,12 @@ export async function updateCustomer(
 }
 
 export async function deleteCustomer(customerId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      dbData.customers = dbData.customers.filter((c) => c.id !== customerId);
+    });
+    return;
+  }
   try {
     await runTransaction(db, async (transaction) => {
       const custRef = doc(db, CUSTOMERS_COLLECTION, customerId);
@@ -107,6 +156,66 @@ export async function recordPayment(
   collectedBy: string,
   invoiceId?: string
 ): Promise<Payment> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const custIdx = dbData.customers.findIndex((c) => c.id === customerId);
+      if (custIdx === -1) throw new Error('দোকানদার / কাস্টমার পাওয়া যায়নি');
+      const customer = dbData.customers[custIdx];
+      const now = new Date().toISOString();
+      const newDue = Math.max(0, Math.round(((customer.dueBalance || 0) - amount) * 100) / 100);
+      const newPaid = Math.round(((customer.totalPaid || 0) + amount) * 100) / 100;
+      dbData.customers[custIdx] = {
+        ...customer,
+        dueBalance: newDue,
+        totalPaid: newPaid,
+        updatedAt: now,
+      };
+
+      if (invoiceId) {
+        const invIdx = dbData.invoices.findIndex((inv) => inv.id === invoiceId);
+        if (invIdx !== -1) {
+          const invData = dbData.invoices[invIdx] as any;
+          const curInvPaid = Number(invData.paidAmount) || 0;
+          const totalInvBill = Number(
+            invData.netAfterReturns !== undefined
+              ? invData.netAfterReturns
+              : invData.netTotal !== undefined
+              ? invData.netTotal
+              : invData.totalAmount || 0
+          );
+          const curInvDue =
+            invData.dueAmount !== undefined
+              ? Number(invData.dueAmount)
+              : Math.max(0, totalInvBill - curInvPaid);
+          const updatedPaid = Math.round((curInvPaid + amount) * 100) / 100;
+          const updatedDue = Math.max(0, Math.round((curInvDue - amount) * 100) / 100);
+          const updatedStatus = updatedDue <= 0 ? 'paid' : 'partial';
+          dbData.invoices[invIdx] = {
+            ...invData,
+            paidAmount: updatedPaid,
+            dueAmount: updatedDue,
+            status: updatedStatus,
+            updatedAt: now,
+          };
+        }
+      }
+
+      const paymentData: Payment = {
+        id: generateDemoId('pay'),
+        customerId,
+        customerName: customer.name || '',
+        customerShop: customer.shopName || '',
+        invoiceId: invoiceId || '',
+        amount: Number(amount) || 0,
+        paymentMethod: paymentMethod || 'cash',
+        note: note || '',
+        collectedBy: collectedBy || 'ডেমো ইউজার',
+        createdAt: now,
+      };
+      dbData.payments.unshift(paymentData);
+      return paymentData;
+    });
+  }
   try {
     return await runTransaction(db, async (transaction) => {
       // 1. ALL READS FIRST
@@ -183,6 +292,11 @@ export async function recordPayment(
 }
 
 export async function getPayments(): Promise<Payment[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('payments').sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }
   try {
     const q = query(collection(db, PAYMENTS_COLLECTION), orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);
@@ -193,6 +307,47 @@ export async function getPayments(): Promise<Payment[]> {
 }
 
 export async function deletePayment(paymentId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      const payData = dbData.payments.find((p) => p.id === paymentId);
+      if (!payData) return;
+      const now = new Date().toISOString();
+
+      if (payData.customerId) {
+        const custIdx = dbData.customers.findIndex((c) => c.id === payData.customerId);
+        if (custIdx !== -1) {
+          const cust = dbData.customers[custIdx];
+          dbData.customers[custIdx] = {
+            ...cust,
+            dueBalance: Math.round(((cust.dueBalance || 0) + (payData.amount || 0)) * 100) / 100,
+            totalPaid: Math.max(0, Math.round(((cust.totalPaid || 0) - (payData.amount || 0)) * 100) / 100),
+            updatedAt: now,
+          };
+        }
+      }
+
+      if (payData.invoiceId) {
+        const invIdx = dbData.invoices.findIndex((inv) => inv.id === payData.invoiceId);
+        if (invIdx !== -1) {
+          const inv = dbData.invoices[invIdx] as any;
+          const newPaid = Math.max(0, Math.round(((inv.paidAmount || 0) - (payData.amount || 0)) * 100) / 100);
+          const netTotal = Number(inv.netAfterReturns !== undefined ? inv.netAfterReturns : inv.netTotal || 0);
+          const newDue = Math.max(0, Math.round((netTotal - newPaid) * 100) / 100);
+          const newStatus = newDue <= 0 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+          dbData.invoices[invIdx] = {
+            ...inv,
+            paidAmount: newPaid,
+            dueAmount: newDue,
+            status: newStatus,
+            updatedAt: now,
+          };
+        }
+      }
+
+      dbData.payments = dbData.payments.filter((p) => p.id !== paymentId);
+    });
+    return;
+  }
   try {
     await runTransaction(db, async (transaction) => {
       const payRef = doc(db, PAYMENTS_COLLECTION, paymentId);
@@ -251,6 +406,35 @@ export async function recordCustomerDue(
   invoiceId?: string,
   invoiceNumber?: string
 ): Promise<CustomerDueRecord> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((dbData) => {
+      const custIdx = dbData.customers.findIndex((c) => c.id === customerId);
+      if (custIdx === -1) throw new Error('দোকানদার / কাস্টমার পাওয়া যায়নি');
+      const customer = dbData.customers[custIdx];
+      const now = new Date().toISOString();
+      dbData.customers[custIdx] = {
+        ...customer,
+        dueBalance: Math.round(((customer.dueBalance || 0) + amount) * 100) / 100,
+        totalBilled: Math.round(((customer.totalBilled || 0) + amount) * 100) / 100,
+        updatedAt: now,
+      };
+      const dueData: CustomerDueRecord = {
+        id: generateDemoId('due'),
+        customerId,
+        customerName: customer.name || customer.shopName || 'দোকানদার',
+        customerShop: customer.shopName || 'সাধারণ দোকান',
+        invoiceId: invoiceId || '',
+        invoiceNumber: invoiceNumber || '',
+        amount: Math.round(Number(amount) * 100) / 100,
+        dueDate,
+        note: note || '',
+        recordedBy,
+        createdAt: now,
+      };
+      dbData.customer_dues.unshift(dueData);
+      return dueData;
+    });
+  }
   try {
     return await runTransaction(db, async (transaction) => {
       const customerRef = doc(db, CUSTOMERS_COLLECTION, customerId);
@@ -299,6 +483,11 @@ export async function recordCustomerDue(
 }
 
 export async function getCustomerDues(): Promise<CustomerDueRecord[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('customer_dues').sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }
   try {
     const q = query(collection(db, CUSTOMER_DUES_COLLECTION), orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);
@@ -309,6 +498,25 @@ export async function getCustomerDues(): Promise<CustomerDueRecord[]> {
 }
 
 export async function deleteCustomerDue(dueId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((dbData) => {
+      const dueData = dbData.customer_dues.find((d) => d.id === dueId);
+      if (!dueData) return;
+      if (dueData.customerId) {
+        const custIdx = dbData.customers.findIndex((c) => c.id === dueData.customerId);
+        if (custIdx !== -1) {
+          const cust = dbData.customers[custIdx];
+          dbData.customers[custIdx] = {
+            ...cust,
+            dueBalance: Math.max(0, Math.round(((cust.dueBalance || 0) - dueData.amount) * 100) / 100),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
+      dbData.customer_dues = dbData.customer_dues.filter((d) => d.id !== dueId);
+    });
+    return;
+  }
   try {
     await runTransaction(db, async (transaction) => {
       const dueRef = doc(db, CUSTOMER_DUES_COLLECTION, dueId);

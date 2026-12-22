@@ -6,6 +6,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { collection, onSnapshot, query, orderBy } from 'firebase/firestore';
 import { db } from './firebase/config';
+import {
+  subscribeDemoUpdates,
+  isDemoSeededFromMain,
+  seedDemoDbFromMainOnce,
+} from './demo/demoStore';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
@@ -24,6 +29,7 @@ import { PrintInvoice } from './components/PrintInvoice';
 import { DailyDispatchModal } from './components/DailyDispatchModal';
 import { RGBManagement } from './components/RGBManagement';
 import { ClearDataModal } from './components/ClearDataModal';
+import { DiscountCommissionReport } from './components/DiscountCommissionReport';
 import {
   Product,
   Invoice,
@@ -38,16 +44,17 @@ import {
 } from './types';
 import { getProducts, getStockReceipts } from './services/productService';
 import { getCustomers, getCustomerDues, getPayments } from './services/customerService';
-import { getInvoices } from './services/invoiceService';
+import { getInvoices, getReturns } from './services/invoiceService';
 import { getRGBRecords } from './services/rgbService';
 import { getExpenses, getDamages, getCommissions } from './services/reportService';
-import { Cloud, Loader2, Eye } from 'lucide-react';
+import { Cloud, Loader2, Eye, CheckCircle2, X } from 'lucide-react';
 
 function WarehouseApp() {
   const {
     currentUser,
     loading: authLoading,
     isAuthorized,
+    isDemoMode,
     isAdmin,
     isDeliveryStaff,
     canEditBusiness,
@@ -77,6 +84,7 @@ function WarehouseApp() {
   const [printTargetInvoice, setPrintTargetInvoice] = useState<Invoice | null>(null);
   const [isUserManagementOpen, setIsUserManagementOpen] = useState(false);
   const [isClearDataOpen, setIsClearDataOpen] = useState(false);
+  const [demoSeedNotice, setDemoSeedNotice] = useState<string | null>(null);
 
   // Enforce tab lock for delivery_staff (RGB-only)
   useEffect(() => {
@@ -89,7 +97,7 @@ function WarehouseApp() {
 
   // Role-scoped Firestore listeners & initial fetch
   useEffect(() => {
-    if (authLoading || !currentUser || !isAuthorized) {
+    if (!isDemoMode && (authLoading || !currentUser || !isAuthorized)) {
       setProducts([]);
       setInvoices([]);
       setCustomers([]);
@@ -107,21 +115,34 @@ function WarehouseApp() {
     let cancelled = false;
     setDataLoading(true);
 
+    // Clear previous mode data immediately to avoid briefly mixing Demo & Live views
+    setProducts([]);
+    setInvoices([]);
+    setCustomers([]);
+    setCustomerDues([]);
+    setPayments([]);
+    setExpenses([]);
+    setDamages([]);
+    setCommissions([]);
+    setRgbRecords([]);
+    setStockReceipts([]);
+
     const unsubs: (() => void)[] = [];
 
-    // Always attach RGB records listener for all authorized roles
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'rgb_records'), orderBy('date', 'desc')),
-        (snapshot) => {
-          setRgbRecords(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as RGBRecord[]);
-        },
-        (error) => console.warn('RGB records sync listener:', error)
-      )
-    );
+    if (!isDemoMode) {
+      // Always attach RGB records listener for all authorized roles
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'rgb_records'), orderBy('date', 'desc')),
+          (snapshot) => {
+            setRgbRecords(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as RGBRecord[]);
+          },
+          (error) => console.warn('RGB records sync listener:', error)
+        )
+      );
 
-    // Full business collections are ONLY subscribed for Admin & Manager (never for delivery_staff)
-    if (canViewAllTabs) {
+      // Full business collections are ONLY subscribed for Admin & Manager (never for delivery_staff)
+      if (canViewAllTabs) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'products'), orderBy('name')),
@@ -187,6 +208,7 @@ function WarehouseApp() {
           (error) => console.warn('Stock receipts sync listener:', error)
         )
       );
+      }
     }
 
     const fetchScoped = async () => {
@@ -195,7 +217,9 @@ function WarehouseApp() {
           const rgbs = await getRGBRecords();
           if (!cancelled && rgbs) setRgbRecords(rgbs);
         } else if (canViewAllTabs) {
-          const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts] = await Promise.all([
+          const shouldSeedDemoOnce = !isDemoMode && !isDemoSeededFromMain();
+
+          const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts, rets] = await Promise.all([
             getProducts(),
             getCustomers(),
             getCustomerDues(),
@@ -206,6 +230,7 @@ function WarehouseApp() {
             getCommissions(),
             getRGBRecords(),
             getStockReceipts(),
+            shouldSeedDemoOnce ? getReturns().catch(() => []) : Promise.resolve(null),
           ]);
 
           if (!cancelled) {
@@ -219,6 +244,39 @@ function WarehouseApp() {
             if (comms) setCommissions(comms);
             if (rgbs) setRgbRecords(rgbs);
             if (receipts) setStockReceipts(receipts);
+
+            if (shouldSeedDemoOnce) {
+              const seeded = seedDemoDbFromMainOnce({
+                products: prods || [],
+                stock_receipts: receipts || [],
+                customers: custs || [],
+                customer_dues: dues || [],
+                invoices: invs || [],
+                invoice_returns: rets || [],
+                payments: pays || [],
+                expenses: exps || [],
+                damages: dmgs || [],
+                commissions: comms || [],
+                rgb_records: rgbs || [],
+              });
+              if (seeded) {
+                const totalCopied =
+                  (prods?.length || 0) +
+                  (receipts?.length || 0) +
+                  (custs?.length || 0) +
+                  (dues?.length || 0) +
+                  (invs?.length || 0) +
+                  (rets?.length || 0) +
+                  (pays?.length || 0) +
+                  (exps?.length || 0) +
+                  (dmgs?.length || 0) +
+                  (comms?.length || 0) +
+                  (rgbs?.length || 0);
+                setDemoSeedNotice(
+                  `মূল সিস্টেমের সম্পূর্ণ ডেটা একবারের জন্য ডেমো অ্যাকাউন্টে কপি করা হয়েছে (মোট ${totalCopied} টি রেকর্ড)। এরপর থেকে মূল ও ডেমো ডেটা সম্পূর্ণ আলাদা থাকবে।`
+                );
+              }
+            }
           }
         }
       } catch (err) {
@@ -230,14 +288,22 @@ function WarehouseApp() {
 
     fetchScoped();
 
+    if (isDemoMode) {
+      unsubs.push(
+        subscribeDemoUpdates(() => {
+          fetchScoped();
+        })
+      );
+    }
+
     return () => {
       cancelled = true;
       unsubs.forEach((unsub) => unsub());
     };
-  }, [authLoading, currentUser, isAuthorized, canViewAllTabs, isDeliveryStaff]);
+  }, [authLoading, currentUser, isAuthorized, isDemoMode, canViewAllTabs, isDeliveryStaff]);
 
   const handleRefreshAll = useCallback(async () => {
-    if (!currentUser || !isAuthorized) return;
+    if (!isDemoMode && (!currentUser || !isAuthorized)) return;
     try {
       if (isDeliveryStaff) {
         const rgbs = await getRGBRecords();
@@ -272,7 +338,17 @@ function WarehouseApp() {
     } catch (e) {
       console.error('Refresh error:', e);
     }
-  }, [currentUser, isAuthorized, isDeliveryStaff, canViewAllTabs]);
+  }, [currentUser, isAuthorized, isDemoMode, isDeliveryStaff, canViewAllTabs]);
+
+  // Close open modals cleanly whenever switching between Demo Mode and Live 3-user mode
+  useEffect(() => {
+    setIsCreateInvoiceOpen(false);
+    setIsDispatchModalOpen(false);
+    setEditingDeliveryInvoice(null);
+    setPrintTargetInvoice(null);
+    setIsUserManagementOpen(false);
+    setIsClearDataOpen(false);
+  }, [isDemoMode]);
 
   const handleOpenEditDeliveryInvoice = (invoice: Invoice) => {
     if (!canEditBusiness) return;
@@ -289,18 +365,19 @@ function WarehouseApp() {
         <div className="text-center space-y-1">
           <h2 className="text-lg font-bold text-amber-300">আয়ান এন্টারপ্রাইজ</h2>
           <p className="text-xs text-slate-400 flex items-center justify-center gap-1.5">
-            <Cloud className="w-3.5 h-3.5 text-emerald-400" /> ক্লাউড ডাটাবেজ ও ইউজার অনুমতি যাচাই হচ্ছে...
+            <Cloud className="w-3.5 h-3.5 text-emerald-400" />{' '}
+            {isDemoMode ? 'ডেমো ড্যাশবোর্ড চালু হচ্ছে...' : 'ক্লাউড ডাটাবেজ ও ইউজার অনুমতি যাচাই হচ্ছে...'}
           </p>
         </div>
       </div>
     );
   }
 
-  if (!currentUser) {
+  if (!isDemoMode && !currentUser) {
     return <LoginScreen />;
   }
 
-  if (!isAuthorized) {
+  if (!isDemoMode && !isAuthorized) {
     return <LoginScreen unauthorized />;
   }
 
@@ -319,16 +396,49 @@ function WarehouseApp() {
         onOpenResetData={isAdmin ? () => setIsClearDataOpen(true) : undefined}
       />
 
-      {/* Admin Notice Banner */}
-      {isAdmin && (
-        <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-900 print:hidden">
-          <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 font-semibold">
-            <Eye className="w-4 h-4 text-sky-600 shrink-0" />
+      {/* One-time Demo Copy Confirmation Banner */}
+      {demoSeedNotice && (
+        <div className="bg-emerald-50 border-b border-emerald-200 px-4 py-2 text-xs text-emerald-950 print:hidden">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 font-semibold">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{demoSeedNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDemoSeedNotice(null)}
+              className="p-1 rounded-lg hover:bg-emerald-100 text-emerald-700 cursor-pointer shrink-0"
+              aria-label="বন্ধ করুন"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Demo / Admin Notice Banner */}
+      {isDemoMode ? (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950 print:hidden">
+          <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 font-semibold text-center">
+            <Eye className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
-              অ্যাডমিন মোড: আপনি সকল হিসাব, চালান, স্টক ও রিপোর্ট দেখতে পারবেন এবং প্রয়োজনে যেকোনো ডাটা ডিলিট করতে পারবেন (নতুন এন্ট্রি ও সম্পাদনা ম্যানেজার অ্যাকাউন্টের জন্য নির্ধারিত)।
+              {isDemoSeededFromMain()
+                ? 'ডেমো মোড: মূল সিস্টেমের ডেটা একবার কপি করে নেওয়া হয়েছে। এখন থেকে ডেমো ও মূল ডাটাবেজ সম্পূর্ণ আলাদা—এখানে যা করবেন তা মূল সিস্টেমে যাবে না।'
+                : 'ডেমো মোড: একবারের জন্য মূল ডেটা ডেমোতে কপি করতে একবার Admin বা Manager অ্যাকাউন্ট দিয়ে লগইন করুন—এরপর থেকে মূল ও ডেমো ডেটা সম্পূর্ণ আলাদা থাকবে।'}
             </span>
           </div>
         </div>
+      ) : (
+        isAdmin && (
+          <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-900 print:hidden">
+            <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 font-semibold">
+              <Eye className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                অ্যাডমিন মোড: আপনি সকল হিসাব, চালান, স্টক ও রিপোর্ট দেখতে পারবেন এবং প্রয়োজনে যেকোনো ডাটা ডিলিট করতে পারবেন (নতুন এন্ট্রি ও সম্পাদনা ম্যানেজার অ্যাকাউন্টের জন্য নির্ধারিত)।
+              </span>
+            </div>
+          </div>
+        )
       )}
 
       {/* Main Container */}
@@ -357,6 +467,9 @@ function WarehouseApp() {
             invoices={invoices}
             customers={customers}
             customerDues={customerDues}
+            expenses={expenses}
+            damages={damages}
+            payments={payments}
             onOpenCreateModal={() => canEditBusiness && setIsCreateInvoiceOpen(true)}
             onOpenDispatchModal={() => {
               if (!canEditBusiness) return;
@@ -373,6 +486,7 @@ function WarehouseApp() {
           <ProductManagement
             products={products}
             stockReceipts={stockReceipts}
+            invoices={invoices}
             onRefresh={handleRefreshAll}
           />
         )}
@@ -417,6 +531,10 @@ function WarehouseApp() {
           <CommissionTracker commissions={commissions} onRefresh={handleRefreshAll} />
         )}
 
+        {effectiveTab === 'discounts' && canViewAllTabs && (
+          <DiscountCommissionReport invoices={invoices} />
+        )}
+
         {effectiveTab === 'reports' && canViewAllTabs && <ReportsView />}
       </main>
 
@@ -433,7 +551,7 @@ function WarehouseApp() {
 
           <div className="flex items-center gap-3">
             <span className="flex items-center gap-1 text-emerald-700 font-medium">
-              <Cloud className="w-3.5 h-3.5" /> রিয়েল-টাইম ক্লাউড সিঙ্ক
+              <Cloud className="w-3.5 h-3.5" /> {isDemoMode ? 'স্থানীয় ডেমো স্টোরেজ' : 'রিয়েল-টাইম ক্লাউড সিঙ্ক'}
             </span>
             <span>•</span>
             <span>মুদ্রা: BDT (৳) | একক: কার্টন ও বোতল</span>
@@ -471,6 +589,7 @@ function WarehouseApp() {
             invoices={invoices}
             damages={damages}
             expenses={expenses}
+            payments={payments}
             customerDues={customerDues}
             editingInvoice={editingDeliveryInvoice}
             onDispatchCreated={() => {
@@ -487,6 +606,10 @@ function WarehouseApp() {
       {canViewAllTabs && (
         <PrintInvoice
           invoice={printTargetInvoice}
+          invoices={invoices}
+          expenses={expenses}
+          damages={damages}
+          payments={payments}
           onClose={() => setPrintTargetInvoice(null)}
         />
       )}

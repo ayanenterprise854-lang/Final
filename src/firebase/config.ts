@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { DEMO_MODE } from '../demo/demoStore';
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
@@ -23,8 +24,10 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-// Call on boot
-testConnection();
+// Call on boot only when not in local single-user Demo Mode
+if (!DEMO_MODE) {
+  testConnection();
+}
 
 export enum OperationType {
   CREATE = 'create',

@@ -23,6 +23,7 @@ import {
   toBengaliNumber,
   getLocalISODate,
   parseLocalDate,
+  isInvoiceDraft,
 } from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
@@ -155,10 +156,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return true;
   };
 
+  // Exclude unconfirmed draft chalans from financial totals and sales charts
+  const confirmedInvoices = useMemo(
+    () => invoices.filter((inv) => !isInvoiceDraft(inv)),
+    [invoices]
+  );
+
   // Filtered collections
   const filteredInvoices = useMemo(
-    () => invoices.filter((inv) => isDateInTimeframe(getItemDate(inv))),
-    [invoices, timeframe, selectedYear, selectedMonth, selectedWeekDate, selectedDailyDate, customStartDate, customEndDate]
+    () => confirmedInvoices.filter((inv) => isDateInTimeframe(getItemDate(inv))),
+    [confirmedInvoices, timeframe, selectedYear, selectedMonth, selectedWeekDate, selectedDailyDate, customStartDate, customEndDate]
   );
 
   const filteredExpenses = useMemo(
@@ -216,7 +223,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   // 12-Month Breakdown for the selected year
   const monthlyData = useMemo(() => {
     return Array.from({ length: 12 }, (_, monthIdx) => {
-      const monthInvs = invoices.filter((inv) => {
+      const monthInvs = confirmedInvoices.filter((inv) => {
         const d = parseLocalDate(getItemDate(inv));
         return !isNaN(d.getTime()) && d.getFullYear() === selectedYear && d.getMonth() === monthIdx;
       });
@@ -263,7 +270,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         netSurplus: monthSales - monthExps - monthDmgs,
       };
     });
-  }, [invoices, expenses, damages, selectedYear]);
+  }, [confirmedInvoices, expenses, damages, selectedYear]);
 
   // Weekly breakdown (7 days for the selected week date)
   const weeklyDaysData = useMemo(() => {
@@ -277,7 +284,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       d.setDate(start.getDate() + i);
       const dateStr = getLocalISODate(d);
 
-      const dayInvs = invoices.filter((inv) => getItemDate(inv) === dateStr);
+      const dayInvs = confirmedInvoices.filter((inv) => getItemDate(inv) === dateStr);
       const daySales = dayInvs.reduce(
         (sum, inv) => sum + (inv.netAfterReturns ?? inv.netTotal ?? 0),
         0
@@ -316,7 +323,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         damages: dayDmgs,
       };
     });
-  }, [invoices, expenses, damages, selectedWeekDate]);
+  }, [confirmedInvoices, expenses, damages, selectedWeekDate]);
 
   // Bengali Timeframe Label
   const timeframeLabel = useMemo(() => {

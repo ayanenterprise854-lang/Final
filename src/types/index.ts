@@ -18,6 +18,8 @@ export interface UserProfile {
 
 export interface Product {
   id: string;
+  productCode?: string; // e.g. PRD-001
+  productCodeEdited?: boolean; // একবার এডিট হয়ে গেলে লক হবে
   name: string;
   brand: string; // e.g. Coca-Cola, PepsiCo, Akij, Pran
   sizeVariant: string; // e.g. ২৫০ মি.লি., ৫০০ মি.লি., ১ লিটার, ২ লিটার
@@ -72,6 +74,7 @@ export type DiscountType = 'percentage' | 'fixed';
 
 export interface InvoiceItem {
   productId: string;
+  productCode?: string;
   productName: string;
   brand: string;
   sizeVariant: string;
@@ -162,19 +165,26 @@ export interface Invoice {
   netTotal: number; // নিট বিক্রয়মূল্য (grossTotal - totalDiscount - inlineReturnCredit)
   damageDeduction?: number; // ড্যামেজ রেকর্ড হতে সরাসরি বিয়োগ
   expenseDeduction?: number; // পরিচালন খরচ হতে সরাসরি বিয়োগ
+  rgbDepositReceived?: number; // RGB বোতল জামানত গ্রহণ (চালালের সাথে + যোগ হবে)
+  rgbDepositRefunded?: number; // RGB বোতল জামানত ফেরত (চালান থেকে - বাদ যাবে)
+  rgbDepositNote?: string; // RGB জামানত বিবরণ / দোকানের নাম
   customerDuesTotal?: number; // বাকি খাতা হতে মোট বাকি
   paidAmount: number; // নগদ জমা / আদায়
-  dueAmount: number; // অবশিষ্ট বাকি (netTotal - paidAmount - deductions)
+  dueAmount: number; // অবশিষ্ট বাকি (netTotal - paidAmount)
   deliveryStaffId?: string;
   deliveryStaffName?: string;
   commissionAmount: number;
-  status: 'paid' | 'partial' | 'unpaid' | 'returned';
+  status: 'paid' | 'partial' | 'unpaid' | 'returned' | 'draft';
+  isDraft?: boolean; // খসড়া চালান কিনা (স্টক/পেমেন্ট কাটা হয়নি)
+  confirmedAt?: string; // কনফার্ম হওয়ার সময় (২৪ ঘন্টা এডিট লকের জন্য)
+  draftDamages?: DeliverySheetDamageInput[]; // খসড়া অবস্থায় সংরক্ষিত ড্যামেজ তালিকা
   returnCount: number; // মোট ফেরত কার্টন সংখ্যা
   returnTotalCredit: number; // পরবর্তী ফেরত ক্রেডিট সমন্বয়
   netAfterReturns: number; // চূড়ান্ত নিট বিক্রয়
   note?: string;
   createdAt: string;
   createdBy: string;
+  updatedAt?: string;
 }
 
 export interface ReturnItem {

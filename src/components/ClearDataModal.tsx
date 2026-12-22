@@ -10,6 +10,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { clearAllDatabaseData } from '../services/dbAdminService';
+import { useAuth } from '../context/AuthContext';
 
 interface ClearDataModalProps {
   isOpen: boolean;
@@ -22,6 +23,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
   onClose,
   onRefreshAll,
 }) => {
+  const { isDemoMode } = useAuth();
   const [warningStep, setWarningStep] = useState<1 | 2 | 3>(1);
   const [isDeleting, setIsDeleting] = useState(false);
   const [successResult, setSuccessResult] = useState<string | null>(null);
@@ -55,7 +57,9 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
       await clearAllDatabaseData();
       await onRefreshAll();
       setSuccessResult(
-        'সিস্টেমের সমস্ত ব্যবসায়িক ডেটা সফলভাবে রিসেট ও মুছে ফেলা হয়েছে! ৩ ইউজারের লগইন ও রোল অক্ষুণ্ণ রয়েছে।'
+        isDemoMode
+          ? 'এই ব্রাউজারের সকল ডেমো ব্যবসায়িক ডেটা সফলভাবে রিসেট ও মুছে ফেলা হয়েছে!'
+          : 'সিস্টেমের সমস্ত ব্যবসায়িক ডেটা সফলভাবে রিসেট ও মুছে ফেলা হয়েছে! ৩ ইউজারের লগইন ও রোল অক্ষুণ্ণ রয়েছে।'
       );
       setTimeout(() => {
         setWarningStep(1);
@@ -79,7 +83,7 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
             <RotateCcw className="w-5 h-5" />
             <div>
               <h3 className="font-extrabold text-base leading-tight">
-                অ্যাডমিন সিস্টেম ডেটা রিসেট
+                {isDemoMode ? 'ডেমো ডেটা রিসেট' : 'অ্যাডমিন সিস্টেম ডেটা রিসেট'}
               </h3>
               <p className="text-[11px] font-bold text-slate-500">
                 ধাপ {warningStep} / ৩ — ৩ বার সতর্কতা যাচাইকরণ
@@ -141,7 +145,9 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                 আপনি কি নিশ্চিতভাবে আয়ান এন্টারপ্রাইজের সকল ব্যবসায়িক রেকর্ড রিসেট করতে চান? এতে সকল বিক্রয় চালান, ডেলিভারি খাতা, বাকি খাতা, কাস্টমার লেজার, আরজিবি বোতল হিসাব, খরচ, ড্যামেজ ও পণ্যের স্টক মুছে যাবে।
               </p>
               <p className="mt-1.5 text-[11px] font-semibold text-emerald-800">
-                * উল্লেখ্য: ৩ ইউজারের জিমেইল ও রোল অনুমতি (Admin / Manager / Delivery Man) অক্ষুণ্ণ থাকবে।
+                {isDemoMode
+                  ? '* উল্লেখ্য: এটি শুধুমাত্র এই ব্রাউজারের ডেমো ডেটা রিসেট করবে।'
+                  : '* উল্লেখ্য: ৩ ইউজারের জিমেইল ও রোল অনুমতি (Admin / Manager / Delivery Man) অক্ষুণ্ণ থাকবে।'}
               </p>
             </div>
           </div>
@@ -155,7 +161,9 @@ export const ClearDataModal: React.FC<ClearDataModalProps> = ({
                 দ্বিতীয় সতর্কবার্তা (২/৩): ডেটা আর ফিরে পাওয়া যাবে না!
               </strong>
               <p className="mt-1.5">
-                সাবধান! ক্লাউড ডাটাবেজ থেকে একবার সব ডেটা রিসেট হয়ে গেলে পুরাতন কোনো চালান, বকেয়া টাকা, পেমেন্ট বা স্টকের হিসাব আর ব্যাকআপ থেকে ফিরিয়ে আনা সম্ভব হবে না।
+                {isDemoMode
+                  ? 'সাবধান! এই ব্রাউজার থেকে একবার সব ডেমো ডেটা রিসেট হয়ে গেলে পুরাতন কোনো চালান, বকেয়া টাকা, পেমেন্ট বা স্টকের হিসাব আর ফিরিয়ে আনা সম্ভব হবে না।'
+                  : 'সাবধান! ক্লাউড ডাটাবেজ থেকে একবার সব ডেটা রিসেট হয়ে গেলে পুরাতন কোনো চালান, বকেয়া টাকা, পেমেন্ট বা স্টকের হিসাব আর ব্যাকআপ থেকে ফিরিয়ে আনা সম্ভব হবে না।'}
               </p>
               <p className="mt-1.5 font-bold">
                 আপনি কি নিশ্চিতভাবে চূড়ান্ত ধাপে এগোতে চান?

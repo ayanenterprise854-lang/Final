@@ -16,10 +16,22 @@ import {
   X,
   Trash2,
   BookOpen,
+  Lock,
+  Clock,
+  AlertTriangle,
 } from 'lucide-react';
-import { Invoice, Customer, CustomerDueRecord } from '../types';
-import { formatBDT, formatBengaliDate, toBengaliNumber, getLocalISODate } from '../utils/bengaliUtils';
-import { settleInvoiceDue, deleteInvoice } from '../services/invoiceService';
+import { Invoice, Customer, CustomerDueRecord, Expense, DamageRecord, Payment } from '../types';
+import {
+  formatBDT,
+  formatBengaliDate,
+  toBengaliNumber,
+  getLocalISODate,
+  isInvoiceDraft,
+  isInvoiceEditLocked,
+  getInvoiceRemainingEditLabel,
+} from '../utils/bengaliUtils';
+import { computeDailyIncomeExpenseSummary } from '../utils/dailyLedgerUtils';
+import { settleInvoiceDue, deleteInvoice, confirmDraftDeliverySheet } from '../services/invoiceService';
 import { addCustomer, recordCustomerDue } from '../services/customerService';
 import { useAuth } from '../context/AuthContext';
 
@@ -27,6 +39,9 @@ interface InvoiceListProps {
   invoices: Invoice[];
   customers?: Customer[];
   customerDues?: CustomerDueRecord[];
+  expenses?: Expense[];
+  damages?: DamageRecord[];
+  payments?: Payment[];
   onOpenCreateModal: () => void;
   onOpenDispatchModal?: () => void;
   onEditDeliveryInvoice?: (invoice: Invoice) => void;
@@ -39,6 +54,9 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
   invoices,
   customers = [],
   customerDues = [],
+  expenses = [],
+  damages = [],
+  payments = [],
   onOpenCreateModal,
   onOpenDispatchModal,
   onEditDeliveryInvoice,
@@ -52,6 +70,8 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [confirmDeleteInvoice, setConfirmDeleteInvoice] = useState<Invoice | null>(null);
   const [isDeletingInvoice, setIsDeletingInvoice] = useState(false);
+  const [confirmingDraftId, setConfirmingDraftId] = useState<string | null>(null);
+  const [stockAlertPopup, setStockAlertPopup] = useState<{ title: string; message: string } | null>(null);
 
   // Direct Shopkeeper Due Entry Modal State (from an Invoice)
   const [dueTargetInvoice, setDueTargetInvoice] = useState<Invoice | null>(null);
@@ -228,27 +248,71 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
     }
   };
 
-  const filteredInvoices = invoices.filter((inv) => {
-    const matchesSearch =
-      inv.invoiceNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.customerShop.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      inv.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (inv.vanName && inv.vanName.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      inv.customerPhone.includes(searchTerm);
+  const handleConfirmDraftInvoice = async (inv: Invoice) => {
+    setConfirmingDraftId(inv.id);
+    setFeedbackBanner(null);
+    try {
+      await confirmDraftDeliverySheet(inv, userProfile?.displayName || 'ম্যানেজার');
+      if (onRefresh) onRefresh();
+      setFeedbackBanner({
+        type: 'success',
+        message: `খসড়া চালান #${inv.invoiceNumber} সফলভাবে কনফার্ম করা হয়েছে এবং স্টক ও হিসাব হালনাগাদ হয়েছে। ২৪ ঘণ্টার মধ্যে এটি এডিট করা যাবে।`,
+      });
+    } catch (err: any) {
+      const msg = err.message || 'চালান কনফার্ম করতে ত্রুটি হয়েছে';
+      if (msg.includes('স্টক')) {
+        setStockAlertPopup({
+          title: 'স্টক পর্যাপ্ত নয়!',
+          message: msg,
+        });
+      } else {
+        setFeedbackBanner({ type: 'error', message: msg });
+      }
+    } finally {
+      setConfirmingDraftId(null);
+    }
+  };
 
-    const matchesStatus = statusFilter === 'all' || inv.status === statusFilter;
+  const filteredInvoices = invoices.filter((inv) => {
+    const q = searchTerm.toLowerCase();
+    const matchesSearch =
+      inv.invoiceNumber.toLowerCase().includes(q) ||
+      inv.customerShop.toLowerCase().includes(q) ||
+      inv.customerName.toLowerCase().includes(q) ||
+      (inv.vanName && inv.vanName.toLowerCase().includes(q)) ||
+      inv.customerPhone.includes(searchTerm) ||
+      (inv.items || []).some(
+        (it) =>
+          (it.productCode && it.productCode.toLowerCase().includes(q)) ||
+          (it.productName && it.productName.toLowerCase().includes(q))
+      );
+
+    const invIsDraft = isInvoiceDraft(inv);
+    const matchesStatus =
+      statusFilter === 'all' ||
+      (statusFilter === 'draft' ? invIsDraft : !invIsDraft && inv.status === statusFilter);
     return matchesSearch && matchesStatus;
   });
 
-  const totalSales = invoices.reduce((sum, inv) => sum + (inv.netAfterReturns || inv.netTotal), 0);
-  const totalDue = invoices.reduce((sum, inv) => sum + inv.dueAmount, 0);
-  const totalPaid = invoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
+  const confirmedInvoices = invoices.filter((inv) => !isInvoiceDraft(inv));
+  const draftCount = invoices.length - confirmedInvoices.length;
+  const totalSales = confirmedInvoices.reduce((sum, inv) => sum + (inv.netAfterReturns || inv.netTotal), 0);
+  const totalDue = confirmedInvoices.reduce((sum, inv) => sum + inv.dueAmount, 0);
+  const totalPaid = confirmedInvoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
 
   const toggleExpand = (id: string) => {
     setExpandedInvoiceId((prev) => (prev === id ? null : id));
   };
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, isDraft?: boolean) => {
+    if (isDraft || status === 'draft') {
+      return (
+        <span className="bg-amber-100 text-amber-900 border border-amber-400 text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1">
+          <FileText className="w-3 h-3" />
+          খসড়া (Draft)
+        </span>
+      );
+    }
     switch (status) {
       case 'paid':
         return (
@@ -289,8 +353,13 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
             বিক্রয় চালান ও দৈনিক ডেলিভারি খাতা হিসাব
           </h2>
           <p className="text-xs text-slate-500">
-            মোট তৈরি চালান: <strong className="text-slate-800">{toBengaliNumber(invoices.length)} টি</strong> |
-            মোট নিট বিক্রয়: <strong className="text-emerald-700">{formatBDT(totalSales)}</strong> |
+            কনফার্ম চালান: <strong className="text-slate-800">{toBengaliNumber(confirmedInvoices.length)} টি</strong>
+            {draftCount > 0 && (
+              <>
+                {' '}| খসড়া (Draft): <strong className="text-amber-700">{toBengaliNumber(draftCount)} টি</strong>
+              </>
+            )}{' '}
+            | মোট নিট বিক্রয়: <strong className="text-emerald-700">{formatBDT(totalSales)}</strong> |
             বকেয়া বাকী: <strong className="text-rose-600">{formatBDT(totalDue)}</strong>
           </p>
         </div>
@@ -364,6 +433,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
           className="p-2.5 bg-white border border-slate-300 rounded-xl text-xs sm:text-sm font-medium"
         >
           <option value="all">সকল চালান অবস্থা</option>
+          <option value="draft">খসড়া (Draft - {toBengaliNumber(draftCount)})</option>
           <option value="paid">পরিশোধিত (Paid)</option>
           <option value="partial">আংশিক পরিশোধ (Partial)</option>
           <option value="unpaid">বকেয়া / বাকী (Unpaid)</option>
@@ -384,6 +454,9 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
         <div className="space-y-3">
           {filteredInvoices.map((inv) => {
             const isExpanded = expandedInvoiceId === inv.id;
+            const isDraft = isInvoiceDraft(inv);
+            const isLocked = !isDraft && isInvoiceEditLocked(inv);
+            const remainingLabel = !isDraft ? getInvoiceRemainingEditLabel(inv) : null;
             const isDeliverySheet = inv.isDailyDispatch || inv.invoiceNumber.startsWith('DEL-') || !!inv.vanName;
             const totalCartons = inv.items.reduce((s, it) => s + it.cartonQty, 0);
             const invDues = customerDues.filter((d) => d.invoiceId === inv.id);
@@ -392,12 +465,16 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
             return (
               <div
                 key={inv.id}
-                className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden transition hover:border-slate-300"
+                className={`rounded-2xl border shadow-sm overflow-hidden transition ${
+                  isDraft
+                    ? 'bg-amber-50/40 border-amber-300 border-dashed hover:border-amber-400'
+                    : 'bg-white border-slate-200 hover:border-slate-300'
+                }`}
               >
                 {/* Invoice Main Row */}
                 <div className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono font-bold text-sm text-slate-900">
                         {inv.invoiceNumber}
                       </span>
@@ -407,7 +484,19 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                           খাতা ডেলিভারি চালান
                         </span>
                       ) : null}
-                      {getStatusBadge(inv.status)}
+                      {getStatusBadge(inv.status, isDraft)}
+                      {isLocked && (
+                        <span className="bg-slate-100 text-slate-600 border border-slate-300 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                          <Lock className="w-3 h-3" />
+                          লকড (২৪ ঘ. শেষ)
+                        </span>
+                      )}
+                      {!isDraft && !isLocked && remainingLabel && (
+                        <span className="bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          এডিট: {remainingLabel}
+                        </span>
+                      )}
                       {inv.returnCount > 0 && (
                         <span className="bg-rose-100 text-rose-900 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
                           <RotateCcw className="w-3 h-3" />
@@ -455,7 +544,23 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
 
                     {/* Actions */}
                     <div className="flex flex-wrap items-center gap-1.5 pl-2 border-l border-slate-200">
-                      {canEditBusiness && (inv.dueAmount > 0 || isDeliverySheet) && (
+                      {canEditBusiness && isDraft && (
+                        <button
+                          onClick={() => handleConfirmDraftInvoice(inv)}
+                          disabled={confirmingDraftId === inv.id}
+                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
+                          title="খসড়া চালান কনফার্ম করুন (গুদামের স্টক কাটা হবে)"
+                        >
+                          {confirmingDraftId === inv.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-100" />
+                          )}
+                          <span>কনফার্ম করুন</span>
+                        </button>
+                      )}
+
+                      {canEditBusiness && !isDraft && (inv.dueAmount > 0 || isDeliverySheet) && (
                         <button
                           onClick={() => handleOpenAddDue(inv)}
                           className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-xl transition cursor-pointer"
@@ -466,7 +571,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                         </button>
                       )}
 
-                      {canEditBusiness && inv.dueAmount > 0 && (
+                      {canEditBusiness && !isDraft && inv.dueAmount > 0 && (
                         <button
                           onClick={() => handleOpenSettle(inv)}
                           className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-xs transition cursor-pointer"
@@ -485,16 +590,32 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                         <Printer className="w-4 h-4 text-amber-600" />
                       </button>
 
-                      {/* Edit Evening Returns Button (Manager Only) */}
+                      {/* Edit Button (Free for Draft; within 24h for Confirmed; Locked after 24h) */}
                       {canEditBusiness && onEditDeliveryInvoice && (
-                        <button
-                          onClick={() => onEditDeliveryInvoice(inv)}
-                          className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 rounded-lg transition cursor-pointer"
-                          title="বিকালে ফেরত মাল ও ক্যাশ সমন্বয় করুন"
-                        >
-                          <Edit2 className="w-3.5 h-3.5 text-amber-700" />
-                          <span className="hidden sm:inline">খাতা এডিট / ফেরত দিন</span>
-                        </button>
+                        isLocked ? (
+                          <span
+                            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold bg-slate-100 text-slate-400 border border-slate-200 rounded-lg cursor-not-allowed select-none"
+                            title="কনফার্ম হওয়ার ২৪ ঘণ্টা পার হওয়ায় এটি আর এডিট করা যাবে না"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">এডিট লকড</span>
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => onEditDeliveryInvoice(inv)}
+                            className={`flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border rounded-lg transition cursor-pointer ${
+                              isDraft
+                                ? 'bg-amber-200 hover:bg-amber-300 text-amber-950 border-amber-400'
+                                : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+                            }`}
+                            title={isDraft ? 'খসড়া চালান এডিট করুন' : 'বিকালে ফেরত মাল ও ক্যাশ সমন্বয় করুন (২৪ ঘণ্টার মধ্যে)'}
+                          >
+                            <Edit2 className="w-3.5 h-3.5 text-amber-700" />
+                            <span className="hidden sm:inline">
+                              {isDraft ? 'খসড়া এডিট' : 'খাতা এডিট / ফেরত দিন'}
+                            </span>
+                          </button>
+                        )
                       )}
 
                       {/* Admin Delete Invoice */}
@@ -554,6 +675,11 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                             return (
                               <tr key={idx} className="hover:bg-slate-50">
                                 <td className="p-2.5 font-medium text-slate-900">
+                                  {it.productCode && (
+                                    <span className="font-mono text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 px-1.5 py-0.5 rounded mr-1.5">
+                                      {it.productCode}
+                                    </span>
+                                  )}
                                   {it.productName} ({it.sizeVariant})
                                 </td>
                                 <td className="p-2.5 text-center font-bold text-amber-950 bg-amber-50/30">
@@ -600,6 +726,16 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                             পরিচালন খরচঃ - {formatBDT(inv.expenseDeduction)}
                           </div>
                         ) : null}
+                        {inv.rgbDepositReceived && inv.rgbDepositReceived > 0 ? (
+                          <div className="text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                            RGB জামানত গ্রহণ: + {formatBDT(inv.rgbDepositReceived)}
+                          </div>
+                        ) : null}
+                        {inv.rgbDepositRefunded && inv.rgbDepositRefunded > 0 ? (
+                          <div className="text-rose-800 font-bold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+                            RGB জামানত ফেরত: - {formatBDT(inv.rgbDepositRefunded)}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -617,6 +753,56 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {inv.rgbDepositNote && (
+                      <div className="text-[11px] text-purple-900 bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-xl">
+                        <strong>RGB জামানত নোট:</strong> {inv.rgbDepositNote}
+                      </div>
+                    )}
+
+                    {/* Same-day Income & Expense Summary */}
+                    {(() => {
+                      const dKey = (inv.deliveryDate || inv.createdAt || '').slice(0, 10);
+                      const ledger = computeDailyIncomeExpenseSummary({
+                        targetDate: dKey,
+                        invoices,
+                        expenses,
+                        damages,
+                        payments,
+                      });
+                      if (!ledger.hasAnyActivity) return null;
+                      return (
+                        <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-2.5 space-y-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-sky-950">
+                            <span>ঐ দিনের আয়-ব্যয় হিসাব ({formatBengaliDate(dKey)})</span>
+                            <span className={ledger.netCashBalance >= 0 ? 'text-emerald-800' : 'text-rose-700'}>
+                              নেট ক্যাশ ব্যালেন্স: {formatBDT(ledger.netCashBalance)}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+                            <span>
+                              মোট নগদ আয়: <strong className="text-emerald-800">{formatBDT(ledger.totalCashIn)}</strong>
+                            </span>
+                            <span>
+                              পরিচালন খরচ: <strong className="text-rose-700">- {formatBDT(ledger.totalExpenses)}</strong>
+                            </span>
+                            <span>
+                              ড্যামেজ: <strong className="text-amber-800">{formatBDT(ledger.totalDamages)}</strong>
+                            </span>
+                            {(ledger.totalRgbDepositReceived > 0 || ledger.totalRgbDepositRefunded > 0) && (
+                              <span>
+                                RGB জামানত: <strong className="text-emerald-800">+{formatBDT(ledger.totalRgbDepositReceived)}</strong> / <strong className="text-rose-700">-{formatBDT(ledger.totalRgbDepositRefunded)}</strong>
+                              </span>
+                            )}
+                          </div>
+                          {ledger.expenses.length > 0 && (
+                            <div className="text-[10px] text-slate-600">
+                              খরচসমূহ: {ledger.expenses.map((e) => `${e.description || e.categoryBangla || e.category} (${formatBDT(e.amount)})`).join(', ')}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {invDues.length > 0 && (
                       <div className="bg-rose-50/70 p-3 rounded-xl border border-rose-200 space-y-1.5">
@@ -1030,6 +1216,30 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
                 {isDeletingInvoice ? 'মুছছে...' : 'ডিলিট করুন'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Out-of-Stock Popup when confirming a draft */}
+      {stockAlertPopup && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border-2 border-rose-300 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-extrabold text-rose-800">{stockAlertPopup.title}</h3>
+              <p className="text-xs sm:text-sm text-slate-700 leading-relaxed font-medium">
+                {stockAlertPopup.message}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStockAlertPopup(null)}
+              className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl shadow-md transition text-sm cursor-pointer"
+            >
+              ঠিক আছে (বুঝেছি)
+            </button>
           </div>
         </div>
       )}

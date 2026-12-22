@@ -12,11 +12,21 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { Product, StockReceipt, StockReceiptItem } from '../types';
+import { generateNextProductCode } from '../utils/bengaliUtils';
+import {
+  DEMO_MODE,
+  readDemoCollection,
+  mutateDemoDb,
+  generateDemoId,
+} from '../demo/demoStore';
 
 const PRODUCTS_COLLECTION = 'products';
 const RECEIPTS_COLLECTION = 'stock_receipts';
 
 export async function getProducts(): Promise<Product[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('products').sort((a, b) => a.name.localeCompare(b.name));
+  }
   try {
     const q = query(collection(db, PRODUCTS_COLLECTION), orderBy('name'));
     const snapshot = await getDocs(q);
@@ -30,6 +40,9 @@ export async function getProducts(): Promise<Product[]> {
 }
 
 export async function getProduct(productId: string): Promise<Product | null> {
+  if (DEMO_MODE) {
+    return readDemoCollection('products').find((p) => p.id === productId) || null;
+  }
   try {
     const docSnap = await getDoc(doc(db, PRODUCTS_COLLECTION, productId));
     if (docSnap.exists()) {
@@ -44,11 +57,35 @@ export async function getProduct(productId: string): Promise<Product | null> {
 export async function addProduct(
   productData: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>
 ): Promise<Product> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((data) => {
+      const now = new Date().toISOString();
+      const resolvedCode =
+        (productData.productCode || '').trim().toUpperCase() ||
+        generateNextProductCode(data.products);
+      const newProduct: Product = {
+        ...productData,
+        productCode: resolvedCode,
+        id: generateDemoId('prod'),
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.products.push(newProduct);
+      return newProduct;
+    });
+  }
   try {
     const productRef = doc(collection(db, PRODUCTS_COLLECTION));
     const now = new Date().toISOString();
+    let resolvedCode = (productData.productCode || '').trim().toUpperCase();
+    if (!resolvedCode) {
+      const existingSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
+      const existingProducts = existingSnap.docs.map((d) => d.data() as Product);
+      resolvedCode = generateNextProductCode(existingProducts);
+    }
     const newProduct: Product = {
       ...productData,
+      productCode: resolvedCode,
       id: productRef.id,
       createdAt: now,
       updatedAt: now,
@@ -60,10 +97,76 @@ export async function addProduct(
   }
 }
 
+/**
+ * Permanently stamps sequential product codes (PRD-001, PRD-002, ...) on any existing product missing one.
+ */
+export async function assignMissingProductCodes(products: Product[]): Promise<number> {
+  const missing = products
+    .filter((p) => !p.productCode || !p.productCode.trim())
+    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+
+  if (missing.length === 0) return 0;
+
+  if (DEMO_MODE) {
+    return mutateDemoDb((data) => {
+      const now = new Date().toISOString();
+      const working = [...data.products];
+      let count = 0;
+      for (const p of missing) {
+        const idx = data.products.findIndex((item) => item.id === p.id);
+        if (idx === -1) continue;
+        if (data.products[idx].productCode && data.products[idx].productCode!.trim()) continue;
+        const nextCode = generateNextProductCode(working);
+        data.products[idx] = {
+          ...data.products[idx],
+          productCode: nextCode,
+          updatedAt: now,
+        };
+        working.push({ productCode: nextCode } as Product);
+        count += 1;
+      }
+      return count;
+    });
+  }
+
+  try {
+    const now = new Date().toISOString();
+    const working: { productCode?: string }[] = products.map((p) => ({
+      productCode: p.productCode,
+    }));
+    let count = 0;
+    for (const p of missing) {
+      const nextCode = generateNextProductCode(working);
+      const productRef = doc(db, PRODUCTS_COLLECTION, p.id);
+      await updateDoc(productRef, {
+        productCode: nextCode,
+        updatedAt: now,
+      });
+      working.push({ productCode: nextCode });
+      count += 1;
+    }
+    return count;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, PRODUCTS_COLLECTION);
+  }
+}
+
 export async function updateProduct(
   productId: string,
   updates: Partial<Omit<Product, 'id' | 'createdAt'>>
 ): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((data) => {
+      const idx = data.products.findIndex((p) => p.id === productId);
+      if (idx === -1) throw new Error('পণ্য পাওয়া যায়নি');
+      data.products[idx] = {
+        ...data.products[idx],
+        ...updates,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    return;
+  }
   try {
     const productRef = doc(db, PRODUCTS_COLLECTION, productId);
     await updateDoc(productRef, {
@@ -76,6 +179,12 @@ export async function updateProduct(
 }
 
 export async function deleteProduct(productId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((data) => {
+      data.products = data.products.filter((p) => p.id !== productId);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, PRODUCTS_COLLECTION, productId));
   } catch (err) {
@@ -96,6 +205,28 @@ export async function recordStockReceipt(
   userName: string,
   userEmail: string = ''
 ): Promise<StockReceipt> {
+  if (DEMO_MODE) {
+    return mutateDemoDb((data) => {
+      const totalCost = Math.round(
+        items.reduce((sum, item) => sum + (Number(item.totalCost) || 0), 0) * 100
+      ) / 100;
+      const receiptData: StockReceipt = {
+        id: generateDemoId('rec'),
+        supplierName: (supplierName || '').trim() || 'কোম্পানি সরবরাহকারী',
+        invoiceRef: (invoiceRef || '').trim() || 'INW-' + Date.now().toString().slice(-6),
+        receiptDate,
+        items: items.map((it) => ({ ...it })),
+        totalCost,
+        note: (note || '').trim(),
+        status: 'pending',
+        createdBy: userName || 'ডেমো ইউজার',
+        createdByEmail: userEmail || '',
+        createdAt: new Date().toISOString(),
+      };
+      data.stock_receipts.unshift(receiptData);
+      return receiptData;
+    });
+  }
   try {
     const receiptRef = doc(collection(db, RECEIPTS_COLLECTION));
     const totalCost = Math.round(
@@ -129,6 +260,56 @@ export async function approveStockReceipt(
   receiptId: string,
   adminName: string
 ): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((data) => {
+      const receipt = data.stock_receipts.find((r) => r.id === receiptId);
+      if (!receipt) throw new Error('চালানটি ডাটাবেজে পাওয়া যায়নি');
+      if (receipt.status !== 'pending') {
+        throw new Error('এই চালানটি ইতোমধ্যে প্রক্রিয়াকরণ করা হয়েছে');
+      }
+
+      const items = receipt.items || [];
+      const productState = new Map<string, { stock: number; cost: number; name: string }>();
+      for (const item of items) {
+        if (!productState.has(item.productId)) {
+          const p = data.products.find((prod) => prod.id === item.productId);
+          if (!p) throw new Error(`পণ্য পাওয়া যায়নি: ${item.productName}`);
+          productState.set(item.productId, {
+            stock: Number(p.stockCartons) || 0,
+            cost: Number(p.costPrice) || 0,
+            name: p.name,
+          });
+        }
+        const cur = productState.get(item.productId)!;
+        const addQty = Number(item.cartonQty) || 0;
+        const unitCost = Number(item.unitCost) || 0;
+        const newStock = Math.round((cur.stock + addQty) * 100) / 100;
+        const newCostPrice =
+          newStock > 0
+            ? Math.round((((cur.stock * cur.cost) + (addQty * unitCost)) / newStock) * 100) / 100
+            : unitCost;
+        productState.set(item.productId, { ...cur, stock: newStock, cost: newCostPrice });
+      }
+
+      const now = new Date().toISOString();
+      for (const [pid, updated] of productState.entries()) {
+        const idx = data.products.findIndex((prod) => prod.id === pid);
+        if (idx !== -1) {
+          data.products[idx] = {
+            ...data.products[idx],
+            stockCartons: updated.stock,
+            costPrice: updated.cost,
+            updatedAt: now,
+          };
+        }
+      }
+
+      receipt.status = 'approved';
+      receipt.approvedBy = adminName || 'ডেমো ইউজার';
+      receipt.approvedAt = now;
+    });
+    return;
+  }
   try {
     await runTransaction(db, async (transaction) => {
       // 1. ALL READS FIRST
@@ -215,6 +396,20 @@ export async function rejectStockReceipt(
   adminName: string,
   reason: string = ''
 ): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((data) => {
+      const receipt = data.stock_receipts.find((r) => r.id === receiptId);
+      if (!receipt) throw new Error('চালানটি ডাটাবেজে পাওয়া যায়নি');
+      if (receipt.status !== 'pending') {
+        throw new Error('এই চালানটি ইতোমধ্যে প্রক্রিয়াকরণ করা হয়েছে');
+      }
+      receipt.status = 'rejected';
+      receipt.approvedBy = adminName || 'ডেমো ইউজার';
+      receipt.approvedAt = new Date().toISOString();
+      receipt.rejectionReason = (reason || '').trim();
+    });
+    return;
+  }
   try {
     await runTransaction(db, async (transaction) => {
       const receiptRef = doc(db, RECEIPTS_COLLECTION, receiptId);
@@ -240,6 +435,12 @@ export async function rejectStockReceipt(
 }
 
 export async function deleteStockReceipt(receiptId: string): Promise<void> {
+  if (DEMO_MODE) {
+    mutateDemoDb((data) => {
+      data.stock_receipts = data.stock_receipts.filter((r) => r.id !== receiptId);
+    });
+    return;
+  }
   try {
     await deleteDoc(doc(db, RECEIPTS_COLLECTION, receiptId));
   } catch (err) {
@@ -248,6 +449,11 @@ export async function deleteStockReceipt(receiptId: string): Promise<void> {
 }
 
 export async function getStockReceipts(): Promise<StockReceipt[]> {
+  if (DEMO_MODE) {
+    return readDemoCollection('stock_receipts').sort((a, b) =>
+      (b.createdAt || '').localeCompare(a.createdAt || '')
+    );
+  }
   try {
     const q = query(collection(db, RECEIPTS_COLLECTION), orderBy('createdAt', 'desc'));
     const snapshot = await getDocs(q);

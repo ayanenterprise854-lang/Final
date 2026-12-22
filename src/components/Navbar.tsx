@@ -17,6 +17,7 @@ import {
   Wine,
   UserCog,
   RotateCcw,
+  Percent,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS } from '../utils/bengaliUtils';
@@ -37,6 +38,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const {
     userProfile,
     activeRole,
+    isDemoMode,
     isRootOwner,
     isAdmin,
     isDeliveryStaff,
@@ -55,10 +57,11 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'expenses', label: 'পরিচালন খরচ', icon: TrendingDown },
     { id: 'damages', label: 'ড্যামেজ রেকর্ড', icon: AlertTriangle },
     { id: 'commissions', label: 'এসআর কমিশন', icon: Award },
+    { id: 'discounts', label: 'ডিসকাউন্ট / কমিশন', icon: Percent },
     { id: 'reports', label: 'লাভ-ক্ষতি ও রিপোর্ট', icon: BarChart3 },
   ];
 
-  // Delivery Man only sees RGB Management; Admin & Manager see all 9 tabs
+  // Delivery Man only sees RGB Management; Admin & Manager see all tabs
   const navItems = isDeliveryStaff
     ? allNavItems.filter((item) => item.id === 'rgb')
     : allNavItems;
@@ -105,8 +108,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div>
             <h1 className="text-sm sm:text-lg font-bold tracking-tight text-white flex items-center gap-1.5 sm:gap-2">
               <span className="truncate max-w-[160px] sm:max-w-none text-amber-300">আয়ান এন্টারপ্রাইজ</span>
-              <span className="text-[10px] sm:text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-1.5 py-0.5 rounded-full font-normal hidden sm:inline-flex items-center gap-1">
-                <Cloud className="w-3 h-3" /> ক্লাউড সিঙ্ক
+              <span className={`text-[10px] sm:text-xs border px-1.5 py-0.5 rounded-full font-normal hidden sm:inline-flex items-center gap-1 ${
+                isDemoMode
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+              }`}>
+                <Cloud className="w-3 h-3" /> {isDemoMode ? 'ডেমো মোড' : 'ক্লাউড সিঙ্ক'}
               </span>
             </h1>
             <p className="text-[10px] sm:text-xs text-slate-300 hidden sm:block">
@@ -117,26 +124,40 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Right side: Role Badge, User Setup (Root Owner only), Logout */}
         <div className="flex items-center gap-1.5 sm:gap-2.5">
-          {roleInfo && (
-            <div
-              className={`hidden sm:flex flex-col items-end px-2.5 py-1 rounded-xl border text-[11px] ${roleInfo.badgeClass}`}
-            >
-              <span className="font-bold leading-tight">{roleInfo.label}</span>
-              <span className="text-[10px] opacity-85 truncate max-w-[170px]">
-                {userProfile?.email}
+          {isDemoMode ? (
+            <>
+              <div className="hidden sm:flex flex-col items-end px-2.5 py-1 rounded-xl border border-amber-400/40 bg-amber-500/15 text-amber-100 text-[11px]">
+                <span className="font-bold leading-tight">ডেমো ইউজার (সকল ক্ষমতা)</span>
+                <span className="text-[10px] opacity-85">লগইন ছাড়াই সম্পূর্ণ অ্যাক্সেস</span>
+              </div>
+              <span className="sm:hidden px-2 py-1 rounded-lg border border-amber-400/40 bg-amber-500/15 text-amber-100 text-[10px] font-bold">
+                ডেমো (Full)
               </span>
-            </div>
+            </>
+          ) : (
+            <>
+              {roleInfo && (
+                <div
+                  className={`hidden sm:flex flex-col items-end px-2.5 py-1 rounded-xl border text-[11px] ${roleInfo.badgeClass}`}
+                >
+                  <span className="font-bold leading-tight">{roleInfo.label}</span>
+                  <span className="text-[10px] opacity-85 truncate max-w-[170px]">
+                    {userProfile?.email}
+                  </span>
+                </div>
+              )}
+
+              {roleInfo && (
+                <span
+                  className={`sm:hidden px-2 py-1 rounded-lg border text-[10px] font-bold ${roleInfo.badgeClass}`}
+                >
+                  {roleInfo.shortLabel}
+                </span>
+              )}
+            </>
           )}
 
-          {roleInfo && (
-            <span
-              className={`sm:hidden px-2 py-1 rounded-lg border text-[10px] font-bold ${roleInfo.badgeClass}`}
-            >
-              {roleInfo.shortLabel}
-            </span>
-          )}
-
-          {isRootOwner && onOpenUserManagement && (
+          {!isDemoMode && isRootOwner && onOpenUserManagement && (
             <button
               type="button"
               onClick={onOpenUserManagement}
@@ -154,7 +175,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={onOpenResetData}
               className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-900/70 hover:bg-rose-600 text-rose-100 hover:text-white border border-rose-500/50 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
-              title="সব ব্যবসায়িক ডেটা রিসেট করুন (অ্যাডমিন)"
+              title="সব ব্যবসায়িক ডেটা রিসেট করুন"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">সব ডেটা রিসেট</span>
@@ -165,11 +186,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={logout}
-            className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-rose-600/80 text-slate-200 hover:text-white border border-slate-700 rounded-xl text-xs font-semibold transition cursor-pointer"
-            title="লগআউট করুন"
+            className={`flex items-center gap-1 px-2.5 py-1.5 border rounded-xl text-xs font-semibold transition cursor-pointer ${
+              isDemoMode
+                ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-100 hover:text-slate-950 border-amber-400/50'
+                : 'bg-slate-800 hover:bg-rose-600/80 text-slate-200 hover:text-white border-slate-700'
+            }`}
+            title={isDemoMode ? 'ডেমো থেকে বের হয়ে লগইন পেজে ফিরুন' : 'লগআউট করুন'}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">লগআউট</span>
+            <span className="hidden sm:inline">{isDemoMode ? 'ডেমো থেকে বের হন' : 'লগআউট'}</span>
           </button>
         </div>
       </div>

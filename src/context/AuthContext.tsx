@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import {
   User as FirebaseUser,
   GoogleAuthProvider,
@@ -9,8 +9,16 @@ import {
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { RoleAssignment, UserProfile, UserRole } from '../types';
+import { isDemoModeActive, setDemoModeActive } from '../demo/demoStore';
 
 export const ROOT_OWNER_EMAIL = 'ayanenterprise854@gmail.com';
+
+const DEMO_USER_PROFILE: UserProfile = {
+  uid: 'demo-user',
+  email: 'demo@ayanenterprise.local',
+  displayName: 'ডেমো ইউজার (সকল ক্ষমতা)',
+  role: 'admin',
+};
 
 interface AuthContextType {
   currentUser: FirebaseUser | null;
@@ -19,9 +27,12 @@ interface AuthContextType {
   loading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  enterDemoMode: () => void;
+  exitDemoMode: () => void;
   logout: () => Promise<void>;
   isRootOwner: boolean;
   isAuthorized: boolean;
+  isDemoMode: boolean;
   isOwner: boolean;
   isAdmin: boolean;
   isManager: boolean;
@@ -32,6 +43,7 @@ interface AuthContextType {
   canManageRGB: boolean;
   canViewAllTabs: boolean;
   canManageProducts: boolean;
+  canEditProductDetails: boolean;
   canManageExpenses: boolean;
   canCreateInvoices: boolean;
 }
@@ -39,11 +51,12 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => isDemoModeActive());
   const [currentUser, setCurrentUser] = useState<FirebaseUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [activeRole, setActiveRole] = useState<UserRole | null>(null);
   const [isAuthorized, setIsAuthorized] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(() => !isDemoModeActive());
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -95,7 +108,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               authorized = true;
             }
           } else if (rootOwner) {
-            // Root owner always defaults to view-only Admin unless explicitly assigned otherwise
+            // Root owner always defaults to Admin unless explicitly assigned otherwise
             resolvedRole = 'admin';
             resolvedName = user.displayName || 'অ্যাডমিন (আয়ান এন্টারপ্রাইজ)';
             authorized = true;
@@ -169,12 +182,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signInWithGoogle = async () => {
     setAuthError(null);
+    setDemoModeActive(false);
+    setIsDemoMode(false);
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     await signInWithPopup(auth, provider);
   };
 
+  const enterDemoMode = useCallback(() => {
+    setAuthError(null);
+    setDemoModeActive(true);
+    setIsDemoMode(true);
+  }, []);
+
+  const exitDemoMode = useCallback(() => {
+    setDemoModeActive(false);
+    setIsDemoMode(false);
+  }, []);
+
   const logout = async () => {
+    if (isDemoMode) {
+      exitDemoMode();
+      return;
+    }
     try {
       await firebaseSignOut(auth);
       setUserProfile(null);
@@ -186,33 +216,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const normalizedEmail = (currentUser?.email || '').trim().toLowerCase();
-  const isRootOwner = !!currentUser && normalizedEmail === ROOT_OWNER_EMAIL;
-  const isAdmin = isAuthorized && activeRole === 'admin';
-  const isManager = isAuthorized && activeRole === 'manager';
-  const isDeliveryStaff = isAuthorized && activeRole === 'delivery_staff';
+  const isRootOwner = !isDemoMode && !!currentUser && normalizedEmail === ROOT_OWNER_EMAIL;
+  const isAdmin = isDemoMode || (isAuthorized && activeRole === 'admin');
+  const isManager = isDemoMode || (isAuthorized && activeRole === 'manager');
+  const isDeliveryStaff = !isDemoMode && isAuthorized && activeRole === 'delivery_staff';
 
-  // Strict 3-role RBAC capabilities:
-  // - Admin: View-only across all business tabs + permitted to delete any data record
-  // - Manager: Full operational permissions across the app (except deleting core records locked to Admin)
-  // - Delivery Man: RGB bottle entry ONLY
-  const canEditBusiness = isManager;
-  const canDeleteData = isAdmin || isManager;
-  const canDeleteCoreData = isAdmin;
-  const canManageRGB = isManager || isDeliveryStaff;
-  const canViewAllTabs = isAdmin || isManager;
+  // Demo User holds ALL permissions isolated in browser localStorage.
+  // Real users strictly follow their assigned 3-tier roles (Admin / Manager / DSR).
+  const canEditBusiness = isDemoMode || isManager;
+  const canDeleteData = isDemoMode || isAdmin || isManager;
+  const canDeleteCoreData = isDemoMode || isAdmin;
+  const canManageRGB = isDemoMode || isManager || isDeliveryStaff;
+  const canViewAllTabs = isDemoMode || isAdmin || isManager;
+
+  const effectiveCurrentUser = isDemoMode
+    ? ({
+        uid: 'demo-user',
+        email: DEMO_USER_PROFILE.email,
+        displayName: DEMO_USER_PROFILE.displayName,
+      } as unknown as FirebaseUser)
+    : currentUser;
 
   return (
     <AuthContext.Provider
       value={{
-        currentUser,
-        userProfile,
-        activeRole,
-        loading,
+        currentUser: effectiveCurrentUser,
+        userProfile: isDemoMode ? DEMO_USER_PROFILE : userProfile,
+        activeRole: isDemoMode ? 'admin' : activeRole,
+        loading: isDemoMode ? false : loading,
         authError,
         signInWithGoogle,
+        enterDemoMode,
+        exitDemoMode,
         logout,
         isRootOwner,
-        isAuthorized,
+        isAuthorized: isDemoMode ? true : isAuthorized,
+        isDemoMode,
         isOwner: isRootOwner,
         isAdmin,
         isManager,
@@ -223,6 +262,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         canManageRGB,
         canViewAllTabs,
         canManageProducts: canEditBusiness,
+        canEditProductDetails: isDemoMode || isAdmin || isManager,
         canManageExpenses: canEditBusiness,
         canCreateInvoices: canEditBusiness,
       }}

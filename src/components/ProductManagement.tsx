@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   Package,
   Plus,
@@ -19,8 +19,12 @@ import {
   Clock,
   Loader2,
   ShieldCheck,
+  Calendar,
+  Hash,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
-import { Product, StockReceipt, StockReceiptItem } from '../types';
+import { Product, StockReceipt, StockReceiptItem, Invoice } from '../types';
 import {
   addProduct,
   updateProduct,
@@ -29,31 +33,79 @@ import {
   approveStockReceipt,
   rejectStockReceipt,
   deleteStockReceipt,
+  assignMissingProductCodes,
 } from '../services/productService';
-import { formatBDT, formatCartons, formatBengaliDate, toBengaliNumber, getLocalISODate } from '../utils/bengaliUtils';
+import {
+  formatBDT,
+  formatCartons,
+  formatBengaliDate,
+  toBengaliNumber,
+  getLocalISODate,
+  generateNextProductCode,
+  getDisplayProductCode,
+  isInvoiceDraft,
+  getDateRangeList,
+  parseLocalDate,
+} from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
+
+const HISTORY_START_DATE = '2026-12-02';
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const toIsoDateKey = (val?: string | null) =>
+  val && typeof val === 'string' && val.length >= 10 ? val.slice(0, 10) : '';
 
 interface ProductManagementProps {
   products: Product[];
   stockReceipts?: StockReceipt[];
+  invoices?: Invoice[];
   onRefresh: () => void;
 }
 
 export const ProductManagement: React.FC<ProductManagementProps> = ({
   products,
   stockReceipts = [],
+  invoices = [],
   onRefresh,
 }) => {
-  const { isAdmin, canEditBusiness, canDeleteCoreData, userProfile } = useAuth();
+  const { isAdmin, canEditBusiness, canEditProductDetails, canDeleteCoreData, userProfile } = useAuth();
+
+  const todayIso = getLocalISODate();
+  const historyMaxDate = todayIso >= HISTORY_START_DATE ? todayIso : HISTORY_START_DATE;
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedBrand, setSelectedBrand] = useState('all');
-  const [viewMode, setViewMode] = useState<'list' | 'grid' | 'history'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'grid' | 'history' | 'daily_history'>('list');
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
   const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [showPrintStock, setShowPrintStock] = useState(false);
+  const [showPrintDailyHistory, setShowPrintDailyHistory] = useState(false);
+  const [isAssigningCodes, setIsAssigningCodes] = useState(false);
+
+  // Full Calendar Date-by-date stock history state
+  const [selectedHistoryDate, setSelectedHistoryDate] = useState(todayIso);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const d = parseLocalDate(todayIso);
+    return { year: d.getFullYear(), month: d.getMonth() };
+  });
+  const [dailyHistorySearch, setDailyHistorySearch] = useState('');
+
+  const selectDateAndSyncCalendar = (isoDate: string) => {
+    if (!isoDate) return;
+    setSelectedHistoryDate(isoDate);
+    const d = parseLocalDate(isoDate);
+    if (!isNaN(d.getTime())) {
+      setCalendarMonth({ year: d.getFullYear(), month: d.getMonth() });
+    }
+  };
+
+  const shiftCalendarMonth = (delta: number) => {
+    setCalendarMonth((prev) => {
+      const next = new Date(prev.year, prev.month + delta, 1);
+      return { year: next.getFullYear(), month: next.getMonth() };
+    });
+  };
 
   // Stock-In History & Admin Approval State
   const [historySearch, setHistorySearch] = useState('');
@@ -66,15 +118,16 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
   const [isDeletingReceipt, setIsDeletingReceipt] = useState(false);
 
   React.useEffect(() => {
-    if (!showPrintStock) return;
+    if (!showPrintStock && !showPrintDailyHistory) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setShowPrintStock(false);
+        setShowPrintDailyHistory(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showPrintStock]);
+  }, [showPrintStock, showPrintDailyHistory]);
 
   // Modals
   const [showProductModal, setShowProductModal] = useState(false);
@@ -92,6 +145,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
   const [isSubmittingStockIn, setIsSubmittingStockIn] = useState(false);
 
   // Product Form state
+  const [productCode, setProductCode] = useState('');
   const [name, setName] = useState('');
   const [brand, setBrand] = useState('Coca-Cola');
   const [sizeVariant, setSizeVariant] = useState('৫০০ মিলি পেট');
@@ -105,6 +159,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
   const openAddModal = () => {
     setEditingProduct(null);
     setModalError(null);
+    setProductCode(generateNextProductCode(products));
     setName('');
     setBrand('Coca-Cola');
     setSizeVariant('৫০০ মিলি পেট');
@@ -119,6 +174,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
   const openEditModal = (p: Product) => {
     setEditingProduct(p);
     setModalError(null);
+    setProductCode(p.productCode || '');
     setName(p.name);
     setBrand(p.brand);
     setSizeVariant(p.sizeVariant);
@@ -136,25 +192,88 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
     setIsSavingProduct(true);
     try {
       if (editingProduct) {
-        // 2nd time onwards: ONLY price (costPrice & salePrice) can be edited!
-        await updateProduct(editingProduct.id, {
-          costPrice: Number(costPrice) || 0,
-          salePrice: Number(salePrice) || 0,
-        });
-        setFeedbackBanner({ type: 'success', message: `"${editingProduct.name}" এর দর হালনাগাদ হয়েছে।` });
+        const canEditCodeNow = !editingProduct.productCodeEdited;
+        const oldCode = (editingProduct.productCode || '').trim().toUpperCase();
+        const newCode = productCode.trim().toUpperCase();
+        const isCodeChanging = Boolean(canEditCodeNow && newCode && newCode !== oldCode);
+
+        if (isCodeChanging) {
+          const duplicate = products.find(
+            (p) =>
+              p.id !== editingProduct.id &&
+              (p.productCode || '').trim().toUpperCase() === newCode
+          );
+          if (duplicate) {
+            setModalError(`"${newCode}" কোডটি ইতোমধ্যে "${duplicate.name}" পণ্যে ব্যবহৃত হয়েছে। অন্য কোড দিন।`);
+            setIsSavingProduct(false);
+            return;
+          }
+        }
+
+        const updates: Partial<Omit<Product, 'id' | 'createdAt'>> = isAdmin
+          ? {
+              name: name.trim(),
+              brand: brand.trim(),
+              sizeVariant: sizeVariant.trim(),
+              bottlesPerCarton: Number(bottlesPerCarton) || 24,
+              costPrice: Number(costPrice) || 0,
+              salePrice: Number(salePrice) || 0,
+              minAlertStock: Number(minAlertStock) || 0,
+              stockCartons: Number(stockCartons) || 0,
+              ...(isCodeChanging ? { productCode: newCode, productCodeEdited: true } : {}),
+            }
+          : {
+              costPrice: Number(costPrice) || 0,
+              salePrice: Number(salePrice) || 0,
+              ...(isCodeChanging ? { productCode: newCode, productCodeEdited: true } : {}),
+            };
+
+        await updateProduct(editingProduct.id, updates);
+
+        if (isCodeChanging && isAdmin) {
+          setFeedbackBanner({
+            type: 'success',
+            message: `"${name.trim() || editingProduct.name}" এর সম্পূর্ণ তথ্য ও প্রোডাক্ট কোড (${newCode}) হালনাগাদ হয়েছে। প্রোডাক্ট কোডটি স্থায়ীভাবে লক করা হলো।`,
+          });
+        } else if (isCodeChanging) {
+          setFeedbackBanner({
+            type: 'success',
+            message: `"${editingProduct.name}" এর দর ও প্রোডাক্ট কোড (${newCode}) হালনাগাদ হয়েছে। প্রোডাক্ট কোডটি স্থায়ীভাবে লক করা হলো।`,
+          });
+        } else if (isAdmin) {
+          setFeedbackBanner({
+            type: 'success',
+            message: `"${name.trim() || editingProduct.name}" এর সম্পূর্ণ বিবরণ ও দর সফলভাবে হালনাগাদ হয়েছে।`,
+          });
+        } else {
+          setFeedbackBanner({
+            type: 'success',
+            message: `"${editingProduct.name}" এর দর হালনাগাদ হয়েছে।`,
+          });
+        }
       } else {
         // 1st time: All fields can be entered!
+        const finalCode = productCode.trim().toUpperCase() || generateNextProductCode(products);
+        const duplicate = products.find(
+          (p) => (p.productCode || '').trim().toUpperCase() === finalCode
+        );
+        if (duplicate) {
+          setModalError(`"${finalCode}" কোডটি ইতোমধ্যে "${duplicate.name}" পণ্যে ব্যবহৃত হয়েছে। অন্য কোড দিন।`);
+          setIsSavingProduct(false);
+          return;
+        }
         await addProduct({
-          name,
-          brand,
-          sizeVariant,
-          bottlesPerCarton,
-          costPrice,
-          salePrice,
-          stockCartons,
-          minAlertStock,
+          productCode: finalCode,
+          name: name.trim(),
+          brand: brand.trim(),
+          sizeVariant: sizeVariant.trim(),
+          bottlesPerCarton: Number(bottlesPerCarton) || 24,
+          costPrice: Number(costPrice) || 0,
+          salePrice: Number(salePrice) || 0,
+          stockCartons: Number(stockCartons) || 0,
+          minAlertStock: Number(minAlertStock) || 0,
         });
-        setFeedbackBanner({ type: 'success', message: `নতুন পণ্য "${name}" সফলভাবে যুক্ত হয়েছে।` });
+        setFeedbackBanner({ type: 'success', message: `নতুন পণ্য "${name}" (${finalCode}) সফলভাবে যুক্ত হয়েছে।` });
       }
       setShowProductModal(false);
       onRefresh();
@@ -162,6 +281,29 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       setModalError(err.message || 'পণ্য সংরক্ষণে ত্রুটি হয়েছে');
     } finally {
       setIsSavingProduct(false);
+    }
+  };
+
+  const handleAssignMissingCodes = async () => {
+    setIsAssigningCodes(true);
+    setFeedbackBanner(null);
+    try {
+      const updatedCount = await assignMissingProductCodes(products);
+      setFeedbackBanner({
+        type: 'success',
+        message:
+          updatedCount > 0
+            ? `${toBengaliNumber(updatedCount)} টি পণ্যে স্বয়ংক্রিয়ভাবে প্রোডাক্ট কোড (PRD-XXX) বসানো হয়েছে।`
+            : 'সকল পণ্যে ইতোমধ্যে প্রোডাক্ট কোড রয়েছে।',
+      });
+      onRefresh();
+    } catch (err: any) {
+      setFeedbackBanner({
+        type: 'error',
+        message: 'প্রোডাক্ট কোড বসাতে ত্রুটি: ' + (err.message || 'পুনরায় চেষ্টা করুন'),
+      });
+    } finally {
+      setIsAssigningCodes(false);
     }
   };
 
@@ -337,16 +479,197 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
     }
   };
 
+  // Product Code display map & missing code check
+  const productCodeMap = useMemo(() => {
+    const map = new Map<string, string>();
+    products.forEach((p, idx) => {
+      map.set(p.id, getDisplayProductCode(p, idx));
+    });
+    return map;
+  }, [products]);
+
+  const missingCodeCount = useMemo(
+    () => products.filter((p) => !p.productCode || !p.productCode.trim()).length,
+    [products]
+  );
+
   // Filter products
   const brands = Array.from(new Set(products.map((p) => p.brand)));
   const filteredProducts = products.filter((p) => {
+    const q = searchTerm.trim().toLowerCase();
+    const displayCode = (productCodeMap.get(p.id) || '').toLowerCase();
+    const rawCode = (p.productCode || '').toLowerCase();
     const matchesSearch =
-      p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.brand.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.sizeVariant.toLowerCase().includes(searchTerm.toLowerCase());
+      !q ||
+      p.name.toLowerCase().includes(q) ||
+      p.brand.toLowerCase().includes(q) ||
+      p.sizeVariant.toLowerCase().includes(q) ||
+      rawCode.includes(q) ||
+      displayCode.includes(q);
     const matchesBrand = selectedBrand === 'all' || p.brand === selectedBrand;
     return matchesSearch && matchesBrand;
   });
+
+  // Full Calendar Date-by-Date Stock History Engine (works for ANY date)
+  const stockMovementsByProduct = useMemo(() => {
+    const inByProd = new Map<string, Record<string, number>>();
+    const soldByProd = new Map<string, Record<string, number>>();
+    const inDatesSet = new Set<string>();
+    const soldDatesSet = new Set<string>();
+
+    for (const r of stockReceipts) {
+      if ((r.status || 'approved') !== 'approved') continue;
+      const d = toIsoDateKey(r.receiptDate || r.createdAt);
+      if (!d) continue;
+      inDatesSet.add(d);
+      for (const it of r.items || []) {
+        if (!it.productId) continue;
+        const map = inByProd.get(it.productId) || {};
+        map[d] = round2((map[d] || 0) + (Number(it.cartonQty) || 0));
+        inByProd.set(it.productId, map);
+      }
+    }
+
+    for (const inv of invoices) {
+      if (isInvoiceDraft(inv)) continue;
+      const d = toIsoDateKey(inv.deliveryDate || inv.createdAt);
+      if (!d) continue;
+      soldDatesSet.add(d);
+      for (const it of inv.items || []) {
+        if (!it.productId) continue;
+        const map = soldByProd.get(it.productId) || {};
+        map[d] = round2((map[d] || 0) + (Number(it.cartonQty) || 0));
+        soldByProd.set(it.productId, map);
+      }
+    }
+
+    return { inByProd, soldByProd, inDatesSet, soldDatesSet };
+  }, [stockReceipts, invoices]);
+
+  const computeDailySnapshot = React.useCallback(
+    (targetDate: string) => {
+      const rows = products.map((p) => {
+        const inMap = stockMovementsByProduct.inByProd.get(p.id) || {};
+        const soldMap = stockMovementsByProduct.soldByProd.get(p.id) || {};
+
+        let stockInAfter = 0;
+        let soldAfter = 0;
+        for (const [d, qty] of Object.entries(inMap)) {
+          if (d > targetDate) stockInAfter += qty;
+        }
+        for (const [d, qty] of Object.entries(soldMap)) {
+          if (d > targetDate) soldAfter += qty;
+        }
+
+        const stockInOnDay = round2(inMap[targetDate] || 0);
+        const soldOnDay = round2(soldMap[targetDate] || 0);
+        const closingStock = Math.max(
+          0,
+          round2((Number(p.stockCartons) || 0) - stockInAfter + soldAfter)
+        );
+        const openingStock = Math.max(
+          0,
+          round2(closingStock - stockInOnDay + soldOnDay)
+        );
+        const cp = Number(p.costPrice) || 0;
+        const sp = Number(p.salePrice) || 0;
+        const costValue = round2(closingStock * cp);
+        const saleValue = round2(closingStock * sp);
+
+        return {
+          product: p,
+          code: productCodeMap.get(p.id) || '',
+          openingStock,
+          stockInOnDay,
+          soldOnDay,
+          closingStock,
+          costPrice: cp,
+          salePrice: sp,
+          costValue,
+          saleValue,
+        };
+      });
+
+      const totalOpening = round2(rows.reduce((s, r) => s + r.openingStock, 0));
+      const totalStockIn = round2(rows.reduce((s, r) => s + r.stockInOnDay, 0));
+      const totalSold = round2(rows.reduce((s, r) => s + r.soldOnDay, 0));
+      const totalClosing = round2(rows.reduce((s, r) => s + r.closingStock, 0));
+      const totalCostValue = round2(rows.reduce((s, r) => s + r.costValue, 0));
+      const totalSaleValue = round2(rows.reduce((s, r) => s + r.saleValue, 0));
+      const inStockItemCount = rows.filter((r) => r.closingStock > 0).length;
+
+      return {
+        date: targetDate,
+        rows,
+        totalOpening,
+        totalStockIn,
+        totalSold,
+        totalClosing,
+        totalCostValue,
+        totalSaleValue,
+        inStockItemCount,
+      };
+    },
+    [products, stockMovementsByProduct, productCodeMap]
+  );
+
+  const BENGALI_MONTHS = [
+    'জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন',
+    'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর',
+  ];
+  const BENGALI_WEEKDAYS = ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'];
+
+  const calendarMonthGrid = useMemo(() => {
+    const firstDay = new Date(calendarMonth.year, calendarMonth.month, 1);
+    const lastDay = new Date(calendarMonth.year, calendarMonth.month + 1, 0);
+    const startWeekday = firstDay.getDay(); // 0 = Sunday
+    const daysInMonth = lastDay.getDate();
+
+    const startIso = getLocalISODate(firstDay);
+    const endIso = getLocalISODate(lastDay);
+    const monthDates = getDateRangeList(startIso, endIso);
+
+    const cells: ({ iso: string; day: number } | null)[] = [];
+    for (let i = 0; i < startWeekday; i++) {
+      cells.push(null);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${calendarMonth.year}-${String(calendarMonth.month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      cells.push({ iso, day });
+    }
+    return { cells, monthDates, label: `${BENGALI_MONTHS[calendarMonth.month]}, ${toBengaliNumber(calendarMonth.year)}` };
+  }, [calendarMonth]);
+
+  const effectiveHistoryDate = selectedHistoryDate || todayIso;
+
+  const activeDailySnapshot = useMemo(
+    () => computeDailySnapshot(effectiveHistoryDate),
+    [computeDailySnapshot, effectiveHistoryDate]
+  );
+
+  const filteredDailyRows = useMemo(() => {
+    const q = dailyHistorySearch.trim().toLowerCase();
+    if (!q) return activeDailySnapshot.rows;
+    return activeDailySnapshot.rows.filter(
+      (r) =>
+        r.product.name.toLowerCase().includes(q) ||
+        r.product.brand.toLowerCase().includes(q) ||
+        r.product.sizeVariant.toLowerCase().includes(q) ||
+        r.code.toLowerCase().includes(q)
+    );
+  }, [activeDailySnapshot.rows, dailyHistorySearch]);
+
+  const dailySummaryList = useMemo(
+    () =>
+      calendarMonthGrid.monthDates
+        .filter((d) => d <= todayIso || d === effectiveHistoryDate)
+        .map((d) => computeDailySnapshot(d))
+        .reverse(),
+    [calendarMonthGrid.monthDates, todayIso, effectiveHistoryDate, computeDailySnapshot]
+  );
+
+  // Preserve unused constant warning cleanup cleanly
+  void historyMaxDate;
 
   const totalCartonsInWarehouse = products.reduce((sum, p) => sum + p.stockCartons, 0);
   const totalValuationWAC = products.reduce((sum, p) => sum + p.stockCartons * p.costPrice, 0);
@@ -395,7 +718,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
 
   return (
     <>
-    <div className={showPrintStock ? 'space-y-6 print:hidden' : 'space-y-6'}>
+    <div className={showPrintStock || showPrintDailyHistory ? 'space-y-6 print:hidden' : 'space-y-6'}>
       {/* Top Action Bar */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -466,6 +789,38 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
             className="p-1 rounded-lg hover:bg-black/5"
           >
             <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* One-Click Auto Assign Product Code Banner */}
+      {missingCodeCount > 0 && (canEditBusiness || isAdmin) && (
+        <div className="bg-indigo-50 border-2 border-indigo-200 rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Hash className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950">
+                {toBengaliNumber(missingCodeCount)} টি পণ্যে এখনো স্থায়ী প্রোডাক্ট কোড (PRD-XXX) সংরক্ষণ করা হয়নি
+              </h3>
+              <p className="text-[11px] text-indigo-800">
+                ডেলিভারি চালান খাতায় দ্রুত সার্চ করার জন্য এক ক্লিকেই সকল পণ্যে ক্রমিক কোড বসিয়ে নিন।
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isAssigningCodes}
+            onClick={handleAssignMissingCodes}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs shadow-xs transition disabled:opacity-50 cursor-pointer"
+          >
+            {isAssigningCodes ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Hash className="w-3.5 h-3.5" />
+            )}
+            <span>{isAssigningCodes ? 'কোড বসানো হচ্ছে...' : 'সকল পণ্যে কোড বসান'}</span>
           </button>
         </div>
       )}
@@ -582,7 +937,38 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
 
       {/* Filter, Search and View Mode Switcher */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        {viewMode === 'history' ? (
+        {viewMode === 'daily_history' ? (
+          <>
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="কোড, পণ্যের নাম বা ব্র্যান্ড দিয়ে খুঁজুন..."
+                value={dailyHistorySearch}
+                onChange={(e) => setDailyHistorySearch(e.target.value)}
+                className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm focus:bg-white focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1 whitespace-nowrap">
+                <Calendar className="w-4 h-4 text-amber-600" />
+                <span>তারিখ:</span>
+              </label>
+              <input
+                type="date"
+                value={effectiveHistoryDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val) {
+                    selectDateAndSyncCalendar(val);
+                  }
+                }}
+                className="p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm font-bold text-slate-900"
+              />
+            </div>
+          </>
+        ) : viewMode === 'history' ? (
           <>
             <div className="relative flex-1 min-w-[200px]">
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -620,7 +1006,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="পণ্য বা ব্র্যান্ডের নাম খুঁজুন (যেমন: কোকাকোলা, স্প্রাইট, মোজো)..."
+                placeholder="পণ্য কোড (PRD-001), নাম বা ব্র্যান্ড খুঁজুন..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm focus:bg-white focus:ring-2 focus:ring-amber-500"
@@ -668,6 +1054,18 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setViewMode('daily_history')}
+            className={`px-3 py-1 rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer ${
+              viewMode === 'daily_history'
+                ? 'bg-indigo-700 text-white font-bold shadow-xs'
+                : 'text-indigo-800 hover:text-indigo-950'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>তারিখভিত্তিক স্টক হিস্ট্রি</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setViewMode('history')}
             className={`px-3 py-1 rounded-lg transition inline-flex items-center gap-1.5 cursor-pointer ${
               viewMode === 'history'
@@ -686,7 +1084,354 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
         </div>
       </div>
 
-      {viewMode === 'history' ? (
+      {viewMode === 'daily_history' ? (
+        /* Full Interactive Monthly Calendar Date System for Stock & Valuation History */
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-indigo-200 p-4 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-indigo-600" />
+                  <span>ক্যালেন্ডারভিত্তিক পুরনো ও বর্তমান স্টক হিস্ট্রি</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  নির্বাচিত তারিখ: <strong className="text-indigo-800">{formatBengaliDate(effectiveHistoryDate)}</strong> — ক্যালেন্ডারের যেকোনো তারিখে ক্লিক করে ঐ দিনের স্টক ও মূল্য দেখুন।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => selectDateAndSyncCalendar(HISTORY_START_DATE)}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-indigo-50 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  ২ ডিসেম্বর
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectDateAndSyncCalendar(todayIso)}
+                  className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                >
+                  আজ ({formatBengaliDate(todayIso)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPrintDailyHistory(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-700 hover:bg-indigo-600 text-white font-bold rounded-xl text-xs shadow-xs transition cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>ঐ তারিখের স্টক প্রিন্ট</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Monthly Calendar Grid */}
+            <div className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/50">
+              <div className="flex items-center justify-between px-4 py-2.5 bg-indigo-950 text-white">
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(-1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/10 hover:bg-white/20 rounded-lg text-xs font-bold transition cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span className="hidden sm:inline">আগের মাস</span>
+                </button>
+                <div className="font-extrabold text-sm sm:text-base tracking-wide">
+                  {calendarMonthGrid.label}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/10 hover:bg-white/20 rounded-lg text-xs font-bold transition cursor-pointer"
+                >
+                  <span className="hidden sm:inline">পরের মাস</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-7 bg-slate-100 border-b border-slate-200 text-center text-[11px] font-bold text-slate-600">
+                {BENGALI_WEEKDAYS.map((wd) => (
+                  <div key={wd} className="py-1.5">
+                    {wd}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 p-2">
+                {calendarMonthGrid.cells.map((cell, idx) => {
+                  if (!cell) {
+                    return <div key={`empty-${idx}`} className="h-11 sm:h-12" />;
+                  }
+                  const isSelected = cell.iso === effectiveHistoryDate;
+                  const isToday = cell.iso === todayIso;
+                  const isFuture = cell.iso > todayIso;
+                  const hasIn = stockMovementsByProduct.inDatesSet.has(cell.iso);
+                  const hasSold = stockMovementsByProduct.soldDatesSet.has(cell.iso);
+
+                  return (
+                    <button
+                      key={cell.iso}
+                      type="button"
+                      onClick={() => selectDateAndSyncCalendar(cell.iso)}
+                      className={`h-11 sm:h-12 rounded-xl border flex flex-col items-center justify-center relative transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-indigo-700 text-white border-indigo-700 font-extrabold shadow-sm ring-2 ring-indigo-300'
+                          : isToday
+                          ? 'bg-amber-50 text-amber-950 border-amber-400 font-bold hover:bg-amber-100'
+                          : isFuture
+                          ? 'bg-white/60 text-slate-400 border-slate-100 hover:bg-slate-100'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-indigo-50 hover:border-indigo-300 font-semibold'
+                      }`}
+                    >
+                      <span className="text-xs sm:text-sm leading-none">
+                        {toBengaliNumber(cell.day)}
+                      </span>
+                      {(hasIn || hasSold) && (
+                        <span className="flex items-center gap-1 mt-1">
+                          {hasIn && (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-emerald-300' : 'bg-emerald-500'}`}
+                              title="স্টক-ইন ছিল"
+                            />
+                          )}
+                          {hasSold && (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-amber-300' : 'bg-rose-500'}`}
+                              title="বিক্রয় চালান ছিল"
+                            />
+                          )}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="px-3 py-2 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" /> স্টক-ইন হয়েছে
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-rose-500" /> বিক্রয় চালান ছিল
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-3 h-3 rounded border border-amber-400 bg-amber-50" /> আজ
+                  </span>
+                </div>
+                <span className="text-slate-400">
+                  যেকোনো তারিখ বেছে নিলে সেদিনের স্টক ও মূল্য নিচে দেখাবে
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* 4 KPI Cards for Selected Date */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
+              <span className="text-slate-500 block text-[11px]">মোট পণ্য আইটেম (স্টকে ছিল)</span>
+              <strong className="text-lg font-extrabold text-slate-900">
+                {toBengaliNumber(activeDailySnapshot.inStockItemCount)}{' '}
+                <span className="text-xs font-semibold text-slate-500">
+                  / {toBengaliNumber(products.length)} টি
+                </span>
+              </strong>
+            </div>
+            <div className="bg-white p-3.5 rounded-2xl border border-amber-200 shadow-xs">
+              <span className="text-amber-800 block text-[11px]">দিন শেষে মোট কার্টন</span>
+              <strong className="text-lg font-extrabold text-amber-950">
+                {formatCartons(activeDailySnapshot.totalClosing)}
+              </strong>
+              <span className="block text-[10px] text-slate-500 mt-0.5">
+                স্টক-ইন: +{toBengaliNumber(activeDailySnapshot.totalStockIn)} • বিক্রি: -{toBengaliNumber(activeDailySnapshot.totalSold)}
+              </span>
+            </div>
+            <div className="bg-white p-3.5 rounded-2xl border border-emerald-200 shadow-xs">
+              <span className="text-emerald-800 block text-[11px]">মোট স্টকের ক্রয়মূল্য (৳)</span>
+              <strong className="text-lg font-extrabold text-emerald-700">
+                {formatBDT(activeDailySnapshot.totalCostValue)}
+              </strong>
+            </div>
+            <div className="bg-white p-3.5 rounded-2xl border border-indigo-200 shadow-xs">
+              <span className="text-indigo-800 block text-[11px]">সম্ভাব্য বিক্রয়মূল্য (৳)</span>
+              <strong className="text-lg font-extrabold text-indigo-800">
+                {formatBDT(activeDailySnapshot.totalSaleValue)}
+              </strong>
+            </div>
+          </div>
+
+          {/* Product-wise Breakdown for Selected Date */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs sm:text-sm font-bold flex items-center gap-2">
+                <Package className="w-4 h-4 text-amber-400" />
+                <span>{formatBengaliDate(effectiveHistoryDate)} তারিখের পণ্যভিত্তিক স্টক বিবরণী</span>
+              </h4>
+              <span className="text-[11px] text-amber-300 font-semibold">
+                মোট {toBengaliNumber(filteredDailyRows.length)} টি আইটেম
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700 text-[11px] border-b border-slate-200">
+                    <th className="p-2.5 text-center">কোড</th>
+                    <th className="p-2.5">পণ্যের নাম</th>
+                    <th className="p-2.5 text-center">শুরুতে মজুদ</th>
+                    <th className="p-2.5 text-center text-emerald-800">স্টক-ইন (+)</th>
+                    <th className="p-2.5 text-center text-rose-800">বিক্রি (-)</th>
+                    <th className="p-2.5 text-center bg-amber-50 text-amber-950 font-extrabold">দিন শেষে মজুদ</th>
+                    <th className="p-2.5 text-right">ক্রয়মূল্য (৳)</th>
+                    <th className="p-2.5 text-right">স্টক মূল্য (৳)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredDailyRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-slate-400">
+                        কোনো পণ্য পাওয়া যায়নি।
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredDailyRows.map((row) => (
+                      <tr key={row.product.id} className="hover:bg-slate-50">
+                        <td className="p-2.5 text-center">
+                          <span className="font-mono text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                            {row.code || '—'}
+                          </span>
+                        </td>
+                        <td className="p-2.5">
+                          <div className="font-bold text-slate-900">{row.product.name}</div>
+                          <div className="text-[10px] text-slate-500">
+                            {row.product.brand} • {row.product.sizeVariant}
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-center font-mono text-slate-700">
+                          {toBengaliNumber(row.openingStock)} কা.
+                        </td>
+                        <td className="p-2.5 text-center font-bold text-emerald-700 font-mono">
+                          {row.stockInOnDay > 0 ? `+${toBengaliNumber(row.stockInOnDay)}` : '০'}
+                        </td>
+                        <td className="p-2.5 text-center font-bold text-rose-700 font-mono">
+                          {row.soldOnDay > 0 ? `-${toBengaliNumber(row.soldOnDay)}` : '০'}
+                        </td>
+                        <td className="p-2.5 text-center font-extrabold text-slate-950 bg-amber-50/50 font-mono">
+                          {toBengaliNumber(row.closingStock)} কা.
+                        </td>
+                        <td className="p-2.5 text-right text-slate-700">
+                          {formatBDT(row.costPrice)}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-emerald-800">
+                          {formatBDT(row.costValue)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100 font-extrabold border-t-2 border-slate-300 text-slate-900">
+                    <td colSpan={2} className="p-2.5 text-right">
+                      ঐ তারিখের সর্বমোট:
+                    </td>
+                    <td className="p-2.5 text-center font-mono">
+                      {toBengaliNumber(activeDailySnapshot.totalOpening)} কা.
+                    </td>
+                    <td className="p-2.5 text-center text-emerald-800 font-mono">
+                      +{toBengaliNumber(activeDailySnapshot.totalStockIn)}
+                    </td>
+                    <td className="p-2.5 text-center text-rose-800 font-mono">
+                      -{toBengaliNumber(activeDailySnapshot.totalSold)}
+                    </td>
+                    <td className="p-2.5 text-center bg-amber-100 text-amber-950 font-mono">
+                      {toBengaliNumber(activeDailySnapshot.totalClosing)} কা.
+                    </td>
+                    <td className="p-2.5 text-right text-[10px] text-slate-500">মোট ক্রয়মূল্য:</td>
+                    <td className="p-2.5 text-right text-emerald-800">
+                      {formatBDT(activeDailySnapshot.totalCostValue)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Day-by-Day Summary Table (Dec 2 -> Today) */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-xs sm:text-sm font-bold flex items-center gap-2">
+                <History className="w-4 h-4 text-amber-400" />
+                <span>দিনভিত্তিক স্টক সারসংক্ষেপ ({calendarMonthGrid.label})</span>
+              </h4>
+              <span className="text-[11px] text-indigo-200">
+                যেকোনো তারিখে ক্লিক করলে উপরের টেবিলে বিস্তারিত দেখবেন
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700 text-[11px] border-b border-slate-200">
+                    <th className="p-2.5">তারিখ</th>
+                    <th className="p-2.5 text-center">শুরুতে</th>
+                    <th className="p-2.5 text-center text-emerald-800">স্টক-ইন (+)</th>
+                    <th className="p-2.5 text-center text-rose-800">বিক্রি (-)</th>
+                    <th className="p-2.5 text-center font-extrabold">দিন শেষে কার্টন</th>
+                    <th className="p-2.5 text-right">স্টক মূল্য (ক্রয়)</th>
+                    <th className="p-2.5 text-right">সম্ভাব্য বিক্রয়মূল্য</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {dailySummaryList.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-5 text-center text-slate-400">
+                        এই মাসের জন্য কোনো তারিখ দেখানোর মতো তথ্য নেই — ক্যালেন্ডার থেকে আগের মাস দেখুন।
+                      </td>
+                    </tr>
+                  ) : dailySummaryList.map((day) => {
+                    const isSelected = day.date === effectiveHistoryDate;
+                    return (
+                      <tr
+                        key={day.date}
+                        onClick={() => selectDateAndSyncCalendar(day.date)}
+                        className={`cursor-pointer transition ${
+                          isSelected
+                            ? 'bg-indigo-50 ring-1 ring-inset ring-indigo-300 font-bold'
+                            : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="p-2.5 font-semibold text-slate-900 whitespace-nowrap">
+                          {formatBengaliDate(day.date)}
+                          {isSelected && (
+                            <span className="ml-2 text-[10px] bg-indigo-700 text-white px-1.5 py-0.5 rounded-full font-bold">
+                              নির্বাচিত
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-center font-mono text-slate-700">
+                          {toBengaliNumber(day.totalOpening)} কা.
+                        </td>
+                        <td className="p-2.5 text-center font-bold text-emerald-700 font-mono">
+                          {day.totalStockIn > 0 ? `+${toBengaliNumber(day.totalStockIn)}` : '০'}
+                        </td>
+                        <td className="p-2.5 text-center font-bold text-rose-700 font-mono">
+                          {day.totalSold > 0 ? `-${toBengaliNumber(day.totalSold)}` : '০'}
+                        </td>
+                        <td className="p-2.5 text-center font-extrabold text-amber-950 font-mono">
+                          {toBengaliNumber(day.totalClosing)} কা.
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-emerald-800">
+                          {formatBDT(day.totalCostValue)}
+                        </td>
+                        <td className="p-2.5 text-right font-bold text-indigo-800">
+                          {formatBDT(day.totalSaleValue)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : viewMode === 'history' ? (
         /* Stock-In Chalan History View */
         <div className="space-y-4">
           {/* History Summary Bar */}
@@ -896,7 +1641,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   <th className="p-3 text-center">বর্তমান স্টক (কার্টন)</th>
                   <th className="p-3 text-center">স্টক স্ট্যাটাস</th>
                   <th className="p-3 text-right">মোট স্টক মূল্য</th>
-                  {(canEditBusiness || canDeleteCoreData) && <th className="p-3 text-center">অ্যাকশন</th>}
+                  {(canEditProductDetails || canDeleteCoreData) && <th className="p-3 text-center">অ্যাকশন</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -920,8 +1665,15 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                         {toBengaliNumber(idx + 1)}
                       </td>
                       <td className="p-3 font-medium">
-                        <div className="font-bold text-slate-900 text-sm">{product.name}</div>
-                        <div className="text-[10px] text-amber-700 font-semibold tracking-wide">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {productCodeMap.get(product.id) && (
+                            <span className="font-mono text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                              {productCodeMap.get(product.id)}
+                            </span>
+                          )}
+                          <span className="font-bold text-slate-900 text-sm">{product.name}</span>
+                        </div>
+                        <div className="text-[10px] text-amber-700 font-semibold tracking-wide mt-0.5">
                           {product.brand}
                         </div>
                       </td>
@@ -961,17 +1713,17 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                       <td className="p-3 text-right font-bold text-slate-900">
                         {formatBDT(valuation)}
                       </td>
-                      {(canEditBusiness || canDeleteCoreData) && (
+                      {(canEditProductDetails || canDeleteCoreData) && (
                         <td className="p-3 text-center">
                           <div className="inline-flex items-center gap-1.5">
-                            {canEditBusiness && (
+                            {canEditProductDetails && (
                               <button
                                 onClick={() => openEditModal(product)}
                                 className="px-2.5 py-1 text-xs font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg transition inline-flex items-center gap-1 cursor-pointer"
-                                title="দর সম্পাদনা করুন"
+                                title={isAdmin ? 'পণ্যের সম্পূর্ণ তথ্য ও কোড সম্পাদনা করুন (Admin)' : 'দর ও কোড (১ বার) সম্পাদনা করুন'}
                               >
                                 <Edit2 className="w-3.5 h-3.5 text-amber-800" />
-                                <span>এডিট</span>
+                                <span>{isAdmin ? 'সম্পাদনা' : 'এডিট'}</span>
                               </button>
                             )}
                             {canDeleteCoreData && (
@@ -1002,7 +1754,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   <td className="p-3 text-right font-black text-emerald-800">
                     {formatBDT(totalValuationWAC)}
                   </td>
-                  {(canEditBusiness || canDeleteCoreData) && <td></td>}
+                  {(canEditProductDetails || canDeleteCoreData) && <td></td>}
                 </tr>
               </tfoot>
             </table>
@@ -1029,9 +1781,16 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                        {product.brand}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {productCodeMap.get(product.id) && (
+                          <span className="font-mono text-[10px] font-extrabold bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
+                            {productCodeMap.get(product.id)}
+                          </span>
+                        )}
+                        <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                          {product.brand}
+                        </span>
+                      </div>
                       <h3 className="font-bold text-slate-900 text-base mt-1">
                         {product.name}
                       </h3>
@@ -1073,16 +1832,16 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                 </div>
 
                 {/* Bottom Actions */}
-                {(canEditBusiness || canDeleteCoreData) && (
+                {(canEditProductDetails || canDeleteCoreData) && (
                   <div className="flex items-center justify-end gap-2 pt-3 mt-3 border-t border-slate-100">
-                    {canEditBusiness && (
+                    {canEditProductDetails && (
                       <button
                         onClick={() => openEditModal(product)}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-100/80 hover:bg-amber-200/80 border border-amber-300 rounded-xl transition shadow-xs cursor-pointer"
-                        title="দর সম্পাদনা করুন"
+                        title={isAdmin ? 'পণ্যের সম্পূর্ণ তথ্য ও কোড সম্পাদনা করুন (Admin)' : 'দর ও কোড (১ বার) সম্পাদনা করুন'}
                       >
                         <Edit2 className="w-3.5 h-3.5 text-amber-700" />
-                        <span>এডিট দর</span>
+                        <span>{isAdmin ? 'তথ্য এডিট' : 'এডিট দর / কোড'}</span>
                       </button>
                     )}
                     {canDeleteCoreData && (
@@ -1117,38 +1876,101 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
               </div>
             )}
 
-            {editingProduct && (
-              <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 text-xs font-bold flex items-start gap-2">
-                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <span>
-                  স্টক ও হিসাব নিরাপত্তার স্বার্থে ২য় বার থেকে শুধুমাত্র ড্রিংকের বিক্রয়মূল্য ও ক্রয়মূল্য আপডেট করা যাবে। নাম, ব্র্যান্ড, সাইজ ও স্টক অপরিবর্তনশীল।
-                </span>
-              </div>
-            )}
+            {editingProduct && (() => {
+              const codeLocked = Boolean(editingProduct.productCodeEdited);
+              return (
+                <div className={`p-3 border rounded-xl text-xs font-bold flex items-start gap-2 ${
+                  isAdmin
+                    ? 'bg-sky-50 border-sky-300 text-sky-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}>
+                  {isAdmin ? (
+                    <ShieldCheck className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+                  ) : (
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  )}
+                  <span>
+                    {isAdmin
+                      ? `অ্যাডমিন অনুমতি: আপনি এই পণ্যের সম্পূর্ণ তথ্য সম্পাদনা করতে পারবেন।${
+                          codeLocked
+                            ? ' প্রোডাক্ট কোডটি ইতোমধ্যে ১ বার পরিবর্তিত হওয়ায় স্থায়ীভাবে লক করা আছে।'
+                            : ' প্রোডাক্ট কোডটি শুধুমাত্র ১ বারের জন্য পরিবর্তন করতে পারবেন।'
+                        }`
+                      : `ম্যানেজার অনুমতি: আপনি ক্রয়মূল্য, বিক্রয়মূল্য${
+                          codeLocked
+                            ? ' আপডেট করতে পারবেন (প্রোডাক্ট কোড ইতোমধ্যে ১ বার এডিট করা হয়েছে)।'
+                            : ' ও শুধুমাত্র ১ বারের জন্য প্রোডাক্ট কোড পরিবর্তন করতে পারবেন।'
+                        }`}
+                  </span>
+                </div>
+              );
+            })()}
 
             <form onSubmit={handleSaveProduct} className="space-y-3 text-xs">
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1 flex items-center justify-between">
-                  <span>ড্রিংকের নাম</span>
-                  {editingProduct && (
-                    <span className="text-[10px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-amber-200">
-                      <Lock className="w-3 h-3 text-amber-700" /> নাম স্থায়ী (লকড)
-                    </span>
+              {(() => {
+                const canEditFull = !editingProduct || isAdmin;
+                const canEditCode = !editingProduct || !editingProduct.productCodeEdited;
+                return (
+                  <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1 flex items-center justify-between gap-1">
+                    <span>পণ্য কোড (Code)</span>
+                    {editingProduct ? (
+                      canEditCode ? (
+                        <span className="text-[9px] text-indigo-800 bg-indigo-100 border border-indigo-200 px-1.5 py-0.2 rounded-full font-bold">
+                          ১ বার এডিটযোগ্য
+                        </span>
+                      ) : (
+                        <Lock className="w-3 h-3 text-amber-700 shrink-0" />
+                      )
+                    ) : null}
+                  </label>
+                  <input
+                    type="text"
+                    value={productCode}
+                    disabled={!canEditCode}
+                    onChange={(e) => setProductCode(e.target.value.toUpperCase())}
+                    placeholder="PRD-001"
+                    className={`w-full p-2 border rounded-lg font-mono font-bold uppercase ${
+                      !canEditCode
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                        : 'border-indigo-400 bg-indigo-50/50 text-indigo-900 focus:ring-2 focus:ring-indigo-500'
+                    }`}
+                  />
+                  {editingProduct && canEditCode && (
+                    <p className="text-[10px] text-indigo-700 mt-1 leading-tight">
+                      ⚠️ পরিবর্তন করে সেভ করলে কোডটি স্থায়ীভাবে লক হয়ে যাবে।
+                    </p>
                   )}
-                </label>
-                <input
-                  type="text"
-                  value={name}
-                  disabled={!!editingProduct}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="যেমন: কোকা-কোলা ৫০০ মি.লি."
-                  className={`w-full p-2 border rounded-lg ${
-                    editingProduct
-                      ? 'bg-slate-100 border-slate-200 text-slate-500 font-semibold cursor-not-allowed'
-                      : 'border-slate-300 bg-white'
-                  }`}
-                  required
-                />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-1 flex items-center justify-between">
+                    <span>ড্রিংকের নাম</span>
+                    {!canEditFull ? (
+                      <span className="text-[10px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-amber-200">
+                        <Lock className="w-3 h-3 text-amber-700" /> নাম স্থায়ী (Admin শুধু)
+                      </span>
+                    ) : editingProduct ? (
+                      <span className="text-[9px] text-sky-800 bg-sky-100 px-1.5 py-0.5 rounded-full font-bold">
+                        Admin এডিটেবল
+                      </span>
+                    ) : null}
+                  </label>
+                  <input
+                    type="text"
+                    value={name}
+                    disabled={!canEditFull}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="যেমন: কোকা-কোলা ৫০০ মি.লি."
+                    className={`w-full p-2 border rounded-lg ${
+                      !canEditFull
+                        ? 'bg-slate-100 border-slate-200 text-slate-500 font-semibold cursor-not-allowed'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                    required
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1157,11 +1979,11 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   <input
                     type="text"
                     value={brand}
-                    disabled={!!editingProduct}
+                    disabled={!canEditFull}
                     onChange={(e) => setBrand(e.target.value)}
                     placeholder="যেমন: Coca-Cola, Akij"
                     className={`w-full p-2 border rounded-lg ${
-                      editingProduct
+                      !canEditFull
                         ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed font-medium'
                         : 'border-slate-300 bg-white'
                     }`}
@@ -1173,11 +1995,11 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   <input
                     type="text"
                     value={sizeVariant}
-                    disabled={!!editingProduct}
+                    disabled={!canEditFull}
                     onChange={(e) => setSizeVariant(e.target.value)}
                     placeholder="যেমন: ৫০০ মিলি পেট"
                     className={`w-full p-2 border rounded-lg ${
-                      editingProduct
+                      !canEditFull
                         ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed font-medium'
                         : 'border-slate-300 bg-white'
                     }`}
@@ -1193,10 +2015,10 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                     type="number"
                     min="1"
                     value={bottlesPerCarton}
-                    disabled={!!editingProduct}
+                    disabled={!canEditFull}
                     onChange={(e) => setBottlesPerCarton(parseInt(e.target.value) || 24)}
                     className={`w-full p-2 border rounded-lg text-center ${
-                      editingProduct
+                      !canEditFull
                         ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed font-medium'
                         : 'border-slate-300 bg-white'
                     }`}
@@ -1243,7 +2065,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1 flex items-center justify-between">
                     <span>{editingProduct ? 'বর্তমান কার্টন স্টক' : 'প্রারম্ভিক স্টক (কার্টন)'}</span>
-                    {editingProduct && (
+                    {!canEditFull && (
                       <span className="text-[10px] text-amber-700 bg-amber-100 px-1.5 py-0.2 rounded font-bold flex items-center gap-1">
                         <Lock className="w-2.5 h-2.5" /> অপরিবর্তনশীল
                       </span>
@@ -1254,10 +2076,10 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                     step="any"
                     min="0"
                     value={stockCartons}
-                    disabled={!!editingProduct}
+                    disabled={!canEditFull}
                     onChange={(e) => setStockCartons(parseFloat(e.target.value) || 0)}
                     className={`w-full p-2 border rounded-lg text-center font-bold ${
-                      editingProduct
+                      !canEditFull
                         ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
                         : 'border-slate-300 bg-white'
                     }`}
@@ -1265,7 +2087,9 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   />
                   {editingProduct && (
                     <p className="text-[10px] text-slate-500 mt-1 leading-tight">
-                      🔒 স্টক সরাসরি এডিট করা যায় না। শুধুমাত্র চালান বিক্রয়, স্টক-ইন ও পণ্য ফেরতের মাধ্যমে ক্লাউডে স্বয়ংক্রিয়ভাবে পরিবর্তিত হয়।
+                      {isAdmin
+                        ? '⚠️ সাধারণত স্টক চালান বিক্রয় ও স্টক-ইন এর মাধ্যমে পরিবর্তিত হয়; জরুরি প্রয়োজনে Admin হিসেবে সমন্বয় করুন।'
+                        : '🔒 স্টক সরাসরি এডিট করা যায় না। শুধুমাত্র চালান বিক্রয় ও স্টক-ইন এর মাধ্যমে পরিবর্তিত হয়।'}
                     </p>
                   )}
                 </div>
@@ -1276,10 +2100,10 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                     step="any"
                     min="0"
                     value={minAlertStock}
-                    disabled={!!editingProduct}
+                    disabled={!canEditFull}
                     onChange={(e) => setMinAlertStock(parseFloat(e.target.value) || 10)}
                     className={`w-full p-2 border rounded-lg text-center ${
-                      editingProduct
+                      !canEditFull
                         ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
                         : 'border-slate-300 bg-white'
                     }`}
@@ -1290,6 +2114,9 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                   </p>
                 </div>
               </div>
+                  </>
+                );
+              })()}
 
               <div className="flex justify-end gap-2 pt-3 border-t">
                 <button
@@ -1393,7 +2220,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                         <option value="">পণ্য নির্বাচন করুন...</option>
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name} (বর্তমান স্টক: {p.stockCartons} কা.)
+                            [{productCodeMap.get(p.id) || 'PRD'}] {p.name} (বর্তমান স্টক: {p.stockCartons} কা.)
                           </option>
                         ))}
                       </select>
@@ -1705,7 +2532,14 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
                         {toBengaliNumber(idx + 1)}
                       </td>
                       <td className="p-2 border border-slate-200">
-                        <div className="font-bold text-slate-900">{p.name}</div>
+                        <div className="font-bold text-slate-900">
+                          {productCodeMap.get(p.id) && (
+                            <span className="font-mono text-[10px] text-indigo-800 mr-1.5">
+                              [{productCodeMap.get(p.id)}]
+                            </span>
+                          )}
+                          {p.name}
+                        </div>
                         <div className="text-[10px] text-slate-500">{p.brand}</div>
                       </td>
                       <td className="p-2 border border-slate-200 text-slate-700">{p.sizeVariant}</td>
@@ -1770,6 +2604,145 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
           </div>
 
           {/* Signatures */}
+          <div className="pt-8 border-t border-slate-300 grid grid-cols-2 gap-8 text-xs text-center text-slate-600">
+            <div>
+              <div className="border-t border-slate-400 w-44 mx-auto mb-1"></div>
+              <p>গুদাম ইনচার্জ স্বাক্ষর</p>
+            </div>
+            <div>
+              <div className="border-t border-slate-400 w-44 mx-auto mb-1"></div>
+              <p>কর্তৃপক্ষ / মালিক স্বাক্ষর</p>
+              <p className="text-[10px] text-slate-400">আয়ান এন্টারপ্রাইজ</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {/* Printable Date-by-Date Historical Stock Report Modal */}
+    {showPrintDailyHistory && (
+      <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex flex-col items-center justify-start p-2 sm:p-6 overflow-y-auto print:p-0 print:bg-white print:static">
+        <div className="sticky top-0 z-50 w-full max-w-4xl bg-indigo-950 text-white px-4 py-3 rounded-2xl shadow-xl flex flex-wrap items-center justify-between gap-3 mb-3 border border-indigo-700 print:hidden">
+          <button
+            type="button"
+            onClick={() => setShowPrintDailyHistory(false)}
+            className="flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition cursor-pointer"
+          >
+            <span className="text-base font-bold">←</span>
+            <span>পেছনে ফিরে যান</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold rounded-xl text-xs sm:text-sm shadow-md transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-slate-950" />
+              <span>প্রিন্ট করুন (Print / PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPrintDailyHistory(false)}
+              className="p-2 text-slate-300 hover:text-white rounded-xl bg-indigo-900 hover:bg-indigo-800 transition cursor-pointer"
+              title="বন্ধ করুন"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full p-5 sm:p-8 space-y-5 text-slate-900 print:shadow-none print:p-2 print:max-w-none">
+          <div className="text-center border-b-2 border-slate-900 pb-3">
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950">
+              আয়ান এন্টারপ্রাইজ
+            </h1>
+            <p className="text-xs sm:text-sm font-semibold text-slate-700">
+              সফট ড্রিংক পাইকারি ডিলারশিপ ও ডিপো
+            </p>
+            <div className="inline-block mt-1.5 px-3 py-0.5 bg-indigo-900 text-white font-bold text-xs rounded">
+              তারিখভিত্তিক গুদাম স্টক ও মূল্য রিপোর্ট — {formatBengaliDate(effectiveHistoryDate)}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 p-3 rounded-xl border border-slate-300">
+            <div>
+              <span className="text-slate-500 block text-[10px]">রিপোর্ট তারিখ</span>
+              <strong className="text-slate-900">{formatBengaliDate(effectiveHistoryDate)}</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[10px]">মোট আইটেম (স্টকে ছিল)</span>
+              <strong className="text-slate-900">{toBengaliNumber(activeDailySnapshot.inStockItemCount)} / {toBengaliNumber(products.length)} টি</strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block text-[10px]">দিন শেষে মোট কার্টন</span>
+              <strong className="text-amber-900 text-sm">{formatCartons(activeDailySnapshot.totalClosing)}</strong>
+            </div>
+            <div className="sm:text-right">
+              <span className="text-slate-500 block text-[10px]">মোট স্টকের ক্রয়মূল্য</span>
+              <strong className="text-emerald-800 text-sm">{formatBDT(activeDailySnapshot.totalCostValue)}</strong>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse border border-slate-300">
+              <thead>
+                <tr className="bg-slate-900 text-white text-[11px]">
+                  <th className="p-2 border border-slate-700 text-center">কোড</th>
+                  <th className="p-2 border border-slate-700">পণ্যের নাম</th>
+                  <th className="p-2 border border-slate-700 text-center">শুরুতে</th>
+                  <th className="p-2 border border-slate-700 text-center">স্টক-ইন (+)</th>
+                  <th className="p-2 border border-slate-700 text-center">বিক্রি (-)</th>
+                  <th className="p-2 border border-slate-700 text-center bg-slate-800">দিন শেষে (কা.)</th>
+                  <th className="p-2 border border-slate-700 text-right">ক্রয়মূল্য</th>
+                  <th className="p-2 border border-slate-700 text-right">স্টক মূল্য</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredDailyRows.map((row) => (
+                  <tr key={row.product.id}>
+                    <td className="p-2 border border-slate-200 text-center font-mono text-[10px]">
+                      {row.code || '—'}
+                    </td>
+                    <td className="p-2 border border-slate-200">
+                      <div className="font-bold text-slate-900">{row.product.name}</div>
+                      <div className="text-[10px] text-slate-500">{row.product.brand}</div>
+                    </td>
+                    <td className="p-2 border border-slate-200 text-center font-mono">
+                      {toBengaliNumber(row.openingStock)}
+                    </td>
+                    <td className="p-2 border border-slate-200 text-center font-mono text-emerald-700">
+                      {row.stockInOnDay > 0 ? `+${toBengaliNumber(row.stockInOnDay)}` : '০'}
+                    </td>
+                    <td className="p-2 border border-slate-200 text-center font-mono text-rose-700">
+                      {row.soldOnDay > 0 ? `-${toBengaliNumber(row.soldOnDay)}` : '০'}
+                    </td>
+                    <td className="p-2 border border-slate-200 text-center font-extrabold bg-amber-50/40 font-mono">
+                      {toBengaliNumber(row.closingStock)} কা.
+                    </td>
+                    <td className="p-2 border border-slate-200 text-right">
+                      {formatBDT(row.costPrice)}
+                    </td>
+                    <td className="p-2 border border-slate-200 text-right font-bold">
+                      {formatBDT(row.costValue)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 font-extrabold border-t-2 border-slate-400">
+                  <td colSpan={2} className="p-2 text-right">সর্বমোট:</td>
+                  <td className="p-2 text-center font-mono">{toBengaliNumber(activeDailySnapshot.totalOpening)}</td>
+                  <td className="p-2 text-center font-mono text-emerald-800">+{toBengaliNumber(activeDailySnapshot.totalStockIn)}</td>
+                  <td className="p-2 text-center font-mono text-rose-800">-{toBengaliNumber(activeDailySnapshot.totalSold)}</td>
+                  <td className="p-2 text-center bg-amber-100/70 font-mono">{formatCartons(activeDailySnapshot.totalClosing)}</td>
+                  <td className="p-2 text-right text-[10px]">মোট:</td>
+                  <td className="p-2 text-right text-emerald-800">{formatBDT(activeDailySnapshot.totalCostValue)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+
           <div className="pt-8 border-t border-slate-300 grid grid-cols-2 gap-8 text-xs text-center text-slate-600">
             <div>
               <div className="border-t border-slate-400 w-44 mx-auto mb-1"></div>
