@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Award, CheckCircle, Trash2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { StaffCommission } from '../types';
-import { formatBDT, formatBengaliDate, toBengaliNumber } from '../utils/bengaliUtils';
+import { formatBDT, formatBengaliDate, toBengaliNumber, formatAppError } from '../utils/bengaliUtils';
 import { deleteCommission } from '../services/reportService';
 import { useAuth } from '../context/AuthContext';
 
@@ -24,7 +24,7 @@ export const CommissionTracker: React.FC<CommissionTrackerProps> = ({ commission
       setFeedbackBanner({ type: 'success', message: 'কমিশন রেকর্ডটি সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteId(null);
-      setFeedbackBanner({ type: 'error', message: 'কমিশন মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'কমিশন মুছতে ত্রুটি হয়েছে') });
     }
   };
 

@@ -47,7 +47,8 @@ import { getCustomers, getCustomerDues, getPayments } from './services/customerS
 import { getInvoices, getReturns } from './services/invoiceService';
 import { getRGBRecords } from './services/rgbService';
 import { getExpenses, getDamages, getCommissions } from './services/reportService';
-import { Cloud, Loader2, Eye, CheckCircle2, X } from 'lucide-react';
+import { Cloud, Loader2, Eye, CheckCircle2, X, AlertTriangle } from 'lucide-react';
+import { formatAppError } from './utils/bengaliUtils';
 
 function WarehouseApp() {
   const {
@@ -85,6 +86,7 @@ function WarehouseApp() {
   const [isUserManagementOpen, setIsUserManagementOpen] = useState(false);
   const [isClearDataOpen, setIsClearDataOpen] = useState(false);
   const [demoSeedNotice, setDemoSeedNotice] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Enforce tab lock for delivery_staff (RGB-only)
   useEffect(() => {
@@ -114,6 +116,7 @@ function WarehouseApp() {
 
     let cancelled = false;
     setDataLoading(true);
+    setSyncError(null);
 
     // Clear previous mode data immediately to avoid briefly mixing Demo & Live views
     setProducts([]);
@@ -129,6 +132,14 @@ function WarehouseApp() {
 
     const unsubs: (() => void)[] = [];
 
+    const reportListenerError = (label: string, error: unknown) => {
+      console.warn(`${label} sync listener:`, error);
+      if (!cancelled) {
+        const msg = formatAppError(error, `${label} লোড করতে সমস্যা হয়েছে।`);
+        setSyncError((prev) => prev || msg);
+      }
+    };
+
     if (!isDemoMode) {
       // Always attach RGB records listener for all authorized roles
       unsubs.push(
@@ -137,77 +148,77 @@ function WarehouseApp() {
           (snapshot) => {
             setRgbRecords(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as RGBRecord[]);
           },
-          (error) => console.warn('RGB records sync listener:', error)
+          (error) => reportListenerError('RGB records', error)
         )
       );
 
       // Full business collections are ONLY subscribed for Admin & Manager (never for delivery_staff)
       if (canViewAllTabs) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'products'), orderBy('name')),
-          (snapshot) => {
-            setProducts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Product[]);
-          },
-          (error) => console.warn('Products sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'invoices'), orderBy('createdAt', 'desc')),
-          (snapshot) => {
-            setInvoices(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Invoice[]);
-          },
-          (error) => console.warn('Invoices sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'customers'), orderBy('name')),
-          (snapshot) => {
-            setCustomers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Customer[]);
-          },
-          (error) => console.warn('Customers sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'customer_dues'), orderBy('createdAt', 'desc')),
-          (snapshot) => {
-            setCustomerDues(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as CustomerDueRecord[]);
-          },
-          (error) => console.warn('Customer dues sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'payments'), orderBy('createdAt', 'desc')),
-          (snapshot) => {
-            setPayments(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Payment[]);
-          },
-          (error) => console.warn('Payments sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'expenses'), orderBy('expenseDate', 'desc')),
-          (snapshot) => {
-            setExpenses(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Expense[]);
-          },
-          (error) => console.warn('Expenses sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'damages'), orderBy('damageDate', 'desc')),
-          (snapshot) => {
-            setDamages(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as DamageRecord[]);
-          },
-          (error) => console.warn('Damages sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'commissions'), orderBy('createdAt', 'desc')),
-          (snapshot) => {
-            setCommissions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StaffCommission[]);
-          },
-          (error) => console.warn('Commissions sync listener:', error)
-        ),
-        onSnapshot(
-          query(collection(db, 'stock_receipts'), orderBy('createdAt', 'desc')),
-          (snapshot) => {
-            setStockReceipts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StockReceipt[]);
-          },
-          (error) => console.warn('Stock receipts sync listener:', error)
-        )
-      );
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'products'), orderBy('name')),
+            (snapshot) => {
+              setProducts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Product[]);
+            },
+            (error) => reportListenerError('Products', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'invoices'), orderBy('createdAt', 'desc')),
+            (snapshot) => {
+              setInvoices(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Invoice[]);
+            },
+            (error) => reportListenerError('Invoices', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'customers'), orderBy('name')),
+            (snapshot) => {
+              setCustomers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Customer[]);
+            },
+            (error) => reportListenerError('Customers', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'customer_dues'), orderBy('createdAt', 'desc')),
+            (snapshot) => {
+              setCustomerDues(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as CustomerDueRecord[]);
+            },
+            (error) => reportListenerError('Customer dues', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'payments'), orderBy('createdAt', 'desc')),
+            (snapshot) => {
+              setPayments(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Payment[]);
+            },
+            (error) => reportListenerError('Payments', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'expenses'), orderBy('expenseDate', 'desc')),
+            (snapshot) => {
+              setExpenses(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as Expense[]);
+            },
+            (error) => reportListenerError('Expenses', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'damages'), orderBy('damageDate', 'desc')),
+            (snapshot) => {
+              setDamages(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as DamageRecord[]);
+            },
+            (error) => reportListenerError('Damages', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'commissions'), orderBy('createdAt', 'desc')),
+            (snapshot) => {
+              setCommissions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StaffCommission[]);
+            },
+            (error) => reportListenerError('Commissions', error)
+          ),
+          onSnapshot(
+            query(collection(db, 'stock_receipts'), orderBy('createdAt', 'desc')),
+            (snapshot) => {
+              setStockReceipts(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })) as StockReceipt[]);
+            },
+            (error) => reportListenerError('Stock receipts', error)
+          )
+        );
       }
     }
 
@@ -219,7 +230,7 @@ function WarehouseApp() {
         } else if (canViewAllTabs) {
           const shouldSeedDemoOnce = !isDemoMode && !isDemoSeededFromMain();
 
-          const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts, rets] = await Promise.all([
+          const settled = await Promise.allSettled([
             getProducts(),
             getCustomers(),
             getCustomerDues(),
@@ -230,8 +241,31 @@ function WarehouseApp() {
             getCommissions(),
             getRGBRecords(),
             getStockReceipts(),
-            shouldSeedDemoOnce ? getReturns().catch(() => []) : Promise.resolve(null),
+            shouldSeedDemoOnce ? getReturns() : Promise.resolve(null),
           ]);
+
+          const unwrap = <T,>(idx: number): T | null => {
+            const res = settled[idx];
+            if (res.status === 'fulfilled') return res.value as T;
+            if (!cancelled) {
+              const msg = formatAppError(res.reason, 'ডেটা লোড করতে সমস্যা হয়েছে।');
+              setSyncError((prev) => prev || msg);
+            }
+            console.warn('Collection fetch failed at index', idx, res.reason);
+            return null;
+          };
+
+          const prods = unwrap<Product[]>(0);
+          const custs = unwrap<Customer[]>(1);
+          const dues = unwrap<CustomerDueRecord[]>(2);
+          const pays = unwrap<Payment[]>(3);
+          const invs = unwrap<Invoice[]>(4);
+          const exps = unwrap<Expense[]>(5);
+          const dmgs = unwrap<DamageRecord[]>(6);
+          const comms = unwrap<StaffCommission[]>(7);
+          const rgbs = unwrap<RGBRecord[]>(8);
+          const receipts = unwrap<StockReceipt[]>(9);
+          const rets = shouldSeedDemoOnce ? (unwrap<any[]>(10) || []) : null;
 
           if (!cancelled) {
             if (prods) setProducts(prods);
@@ -245,7 +279,7 @@ function WarehouseApp() {
             if (rgbs) setRgbRecords(rgbs);
             if (receipts) setStockReceipts(receipts);
 
-            if (shouldSeedDemoOnce) {
+            if (shouldSeedDemoOnce && (prods || invs || custs)) {
               const seeded = seedDemoDbFromMainOnce({
                 products: prods || [],
                 stock_receipts: receipts || [],
@@ -281,6 +315,9 @@ function WarehouseApp() {
         }
       } catch (err) {
         console.error('Fetch error:', err);
+        if (!cancelled) {
+          setSyncError(formatAppError(err, 'ডেটা লোড করতে সমস্যা হয়েছে।'));
+        }
       } finally {
         if (!cancelled) setDataLoading(false);
       }
@@ -312,7 +349,7 @@ function WarehouseApp() {
       }
 
       if (canViewAllTabs) {
-        const [prods, custs, dues, pays, invs, exps, dmgs, comms, rgbs, receipts] = await Promise.all([
+        const settled = await Promise.allSettled([
           getProducts(),
           getCustomers(),
           getCustomerDues(),
@@ -324,6 +361,18 @@ function WarehouseApp() {
           getRGBRecords(),
           getStockReceipts(),
         ]);
+        const val = <T,>(idx: number): T | null =>
+          settled[idx].status === 'fulfilled' ? (settled[idx].value as T) : null;
+        const prods = val<Product[]>(0);
+        const custs = val<Customer[]>(1);
+        const dues = val<CustomerDueRecord[]>(2);
+        const pays = val<Payment[]>(3);
+        const invs = val<Invoice[]>(4);
+        const exps = val<Expense[]>(5);
+        const dmgs = val<DamageRecord[]>(6);
+        const comms = val<StaffCommission[]>(7);
+        const rgbs = val<RGBRecord[]>(8);
+        const receipts = val<StockReceipt[]>(9);
         if (prods) setProducts(prods);
         if (custs) setCustomers(custs);
         if (dues) setCustomerDues(dues);
@@ -416,6 +465,26 @@ function WarehouseApp() {
         </div>
       )}
 
+      {/* Live Firestore Sync / Permission Warning Banner */}
+      {!isDemoMode && syncError && (
+        <div className="bg-rose-50 border-b border-rose-200 px-4 py-2.5 text-xs text-rose-950 print:hidden">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 font-semibold">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{syncError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSyncError(null)}
+              className="p-1 rounded-lg hover:bg-rose-100 text-rose-700 cursor-pointer shrink-0"
+              aria-label="বন্ধ করুন"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Demo / Admin Notice Banner */}
       {isDemoMode ? (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-950 print:hidden">
@@ -431,10 +500,10 @@ function WarehouseApp() {
       ) : (
         isAdmin && (
           <div className="bg-sky-50 border-b border-sky-200 px-4 py-2 text-xs text-sky-900 print:hidden">
-            <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 font-semibold">
+            <div className="max-w-7xl mx-auto flex items-center justify-center gap-2 font-semibold text-center">
               <Eye className="w-4 h-4 text-sky-600 shrink-0" />
               <span>
-                অ্যাডমিন মোড: আপনি সকল হিসাব, চালান, স্টক ও রিপোর্ট দেখতে পারবেন এবং প্রয়োজনে যেকোনো ডাটা ডিলিট করতে পারবেন (নতুন এন্ট্রি ও সম্পাদনা ম্যানেজার অ্যাকাউন্টের জন্য নির্ধারিত)।
+                অ্যাডমিন মোড: আপনি সকল হিসাব দেখতে, স্টক-ইন চালান অনুমোদন/বাতিল করতে, পণ্যের সম্পূর্ণ তথ্য এডিট করতে ও যেকোনো ডাটা ডিলিট/রিসেট করতে পারবেন। দৈনিক চালান তৈরি, বাকি আদায়, খরচ ও ড্যামেজ এন্ট্রির জন্য "ম্যানেজার" অ্যাকাউন্ট দিয়ে লগইন করুন।
               </span>
             </div>
           </div>

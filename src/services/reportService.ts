@@ -17,6 +17,19 @@ import {
   mutateDemoDb,
   generateDemoId,
 } from '../demo/demoStore';
+import { clampStr, nonNegRound2, isLocalValidationError, stripUndefined } from '../utils/bengaliUtils';
+
+const VALID_EXPENSE_CATEGORIES = [
+  'fuel',
+  'rent',
+  'salary',
+  'entertainment',
+  'utility',
+  'maintenance',
+  'other',
+] as const;
+
+const VALID_DAMAGE_SOURCES = ['warehouse', 'customer_return', 'transit'] as const;
 
 const EXPENSES_COLLECTION = 'expenses';
 const DAMAGES_COLLECTION = 'damages';
@@ -37,16 +50,31 @@ export async function addExpense(
     });
   }
   try {
+    const cleanAmount = nonNegRound2(expenseData.amount);
+    if (cleanAmount <= 0) {
+      throw new Error('সঠিক খরচের পরিমাণ লিখুন (০ এর বেশি হতে হবে)।');
+    }
+    const cleanCategory = (VALID_EXPENSE_CATEGORIES as readonly string[]).includes(expenseData.category)
+      ? expenseData.category
+      : 'other';
     const expenseRef = doc(collection(db, EXPENSES_COLLECTION));
     const now = new Date().toISOString();
-    const newExpense: Expense = {
+    const newExpense: Expense = stripUndefined({
       id: expenseRef.id,
-      ...expenseData,
+      invoiceId: clampStr(expenseData.invoiceId, 128),
+      invoiceNumber: clampStr(expenseData.invoiceNumber, 50),
+      category: cleanCategory as Expense['category'],
+      categoryBangla: clampStr(expenseData.categoryBangla, 80) || 'বিবিধ খরচ',
+      amount: cleanAmount,
+      description: clampStr(expenseData.description, 300),
+      expenseDate: clampStr(expenseData.expenseDate, 30) || now.slice(0, 10),
+      recordedBy: clampStr(expenseData.recordedBy, 128) || 'ম্যানেজার',
       createdAt: now,
-    };
+    });
     await setDoc(expenseRef, newExpense);
     return newExpense;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, EXPENSES_COLLECTION);
   }
 }
@@ -95,16 +123,33 @@ export async function addDamageRecord(
     });
   }
   try {
+    const cleanSource = (VALID_DAMAGE_SOURCES as readonly string[]).includes(damageData.source || '')
+      ? damageData.source
+      : 'warehouse';
     const damageRef = doc(collection(db, DAMAGES_COLLECTION));
     const now = new Date().toISOString();
-    const newDamage: DamageRecord = {
+    const newDamage: DamageRecord = stripUndefined({
       id: damageRef.id,
-      ...damageData,
+      invoiceId: clampStr(damageData.invoiceId, 128),
+      invoiceNumber: clampStr(damageData.invoiceNumber, 50),
+      productId: clampStr(damageData.productId, 128),
+      productName: clampStr(damageData.productName, 100) || 'ড্রিংক আইটেম',
+      shopName: clampStr(damageData.shopName, 120) || 'সাধারণ দোকান',
+      cartonQty: nonNegRound2(damageData.cartonQty),
+      piecesCount: nonNegRound2(damageData.piecesCount),
+      unitPieceCost: nonNegRound2(damageData.unitPieceCost),
+      unitCost: nonNegRound2(damageData.unitCost),
+      lossCost: nonNegRound2(damageData.lossCost),
+      reason: clampStr(damageData.reason, 300),
+      damageDate: clampStr(damageData.damageDate, 30) || now.slice(0, 10),
+      source: cleanSource as DamageRecord['source'],
+      recordedBy: clampStr(damageData.recordedBy, 128) || 'ম্যানেজার',
       createdAt: now,
-    };
+    });
     await setDoc(damageRef, newDamage);
     return newDamage;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, DAMAGES_COLLECTION);
   }
 }

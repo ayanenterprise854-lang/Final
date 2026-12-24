@@ -10,7 +10,13 @@ import {
 } from 'lucide-react';
 import { DamageRecord, Product, Invoice } from '../types';
 import { addDamageRecord, deleteDamageRecord } from '../services/reportService';
-import { formatBDT, formatBengaliDate, toBengaliNumber, getLocalISODate } from '../utils/bengaliUtils';
+import {
+  formatBDT,
+  formatBengaliDate,
+  toBengaliNumber,
+  getLocalISODate,
+  formatAppError,
+} from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
 interface DamageTrackerProps {
@@ -145,7 +151,7 @@ export const DamageTracker: React.FC<DamageTrackerProps> = ({
       onRefresh();
       setFeedbackBanner({ type: 'success', message: 'ড্যামেজ রেকর্ড সফলভাবে সংরক্ষিত হয়েছে।' });
     } catch (err: any) {
-      setModalError(err.message || 'ড্যামেজ সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'ড্যামেজ সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmitting(false);
     }
@@ -160,7 +166,7 @@ export const DamageTracker: React.FC<DamageTrackerProps> = ({
       setFeedbackBanner({ type: 'success', message: 'ড্যামেজ রেকর্ড সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteId(null);
-      setFeedbackBanner({ type: 'error', message: 'ড্যামেজ রেকর্ড মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'ড্যামেজ রেকর্ড মুছতে ত্রুটি হয়েছে') });
     }
   };
 

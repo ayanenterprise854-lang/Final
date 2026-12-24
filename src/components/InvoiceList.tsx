@@ -29,6 +29,7 @@ import {
   isInvoiceDraft,
   isInvoiceEditLocked,
   getInvoiceRemainingEditLabel,
+  formatAppError,
 } from '../utils/bengaliUtils';
 import { computeDailyIncomeExpenseSummary } from '../utils/dailyLedgerUtils';
 import { settleInvoiceDue, deleteInvoice, confirmDraftDeliverySheet } from '../services/invoiceService';
@@ -127,7 +128,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
         message: `চালান #${settledNo} এর বাকি পরিশোধ সম্পন্ন হয়েছে এবং চালানের স্ট্যাটাস আপডেট হয়েছে।`,
       });
     } catch (err: any) {
-      setSettleError(err.message || 'বাকি পরিশোধে ত্রুটি হয়েছে');
+      setSettleError(formatAppError(err, 'বাকি পরিশোধে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmittingSettle(false);
     }
@@ -222,7 +223,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
         message: `চালান #${invNo} এর আওতায় "${targetShopName}" এর নামে ${formatBDT(dueEntryAmount)} টাকা বাকি এন্ট্রি হয়েছে।`,
       });
     } catch (err: any) {
-      setDueEntryError(err.message || 'বাকি এন্ট্রি সংরক্ষণে ত্রুটি হয়েছে');
+      setDueEntryError(formatAppError(err, 'বাকি এন্ট্রি সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmittingDueEntry(false);
     }
@@ -242,7 +243,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
       });
     } catch (err: any) {
       setConfirmDeleteInvoice(null);
-      setFeedbackBanner({ type: 'error', message: 'চালান মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'চালান মুছতে ত্রুটি হয়েছে') });
     } finally {
       setIsDeletingInvoice(false);
     }
@@ -259,7 +260,7 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({
         message: `খসড়া চালান #${inv.invoiceNumber} সফলভাবে কনফার্ম করা হয়েছে এবং স্টক ও হিসাব হালনাগাদ হয়েছে। ২৪ ঘণ্টার মধ্যে এটি এডিট করা যাবে।`,
       });
     } catch (err: any) {
-      const msg = err.message || 'চালান কনফার্ম করতে ত্রুটি হয়েছে';
+      const msg = formatAppError(err, 'চালান কনফার্ম করতে ত্রুটি হয়েছে');
       if (msg.includes('স্টক')) {
         setStockAlertPopup({
           title: 'স্টক পর্যাপ্ত নয়!',

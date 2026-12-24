@@ -21,7 +21,13 @@ import {
   calculateRGBShopSummaries,
   COMMON_RGB_BOTTLE_TYPES,
 } from '../services/rgbService';
-import { formatBengaliDate, toBengaliNumber, formatBDT, getLocalISODate } from '../utils/bengaliUtils';
+import {
+  formatBengaliDate,
+  toBengaliNumber,
+  formatBDT,
+  getLocalISODate,
+  formatAppError,
+} from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
 interface RGBManagementProps {
@@ -269,7 +275,7 @@ export const RGBManagement: React.FC<RGBManagementProps> = ({
         : `${targetShopName} হতে ${toBengaliNumber(cases)} কেস খালি বোতল ফেরত গ্রহণ সম্পন্ন হয়েছে।`;
       setFeedbackBanner({ type: 'success', message: successMsg });
     } catch (err: any) {
-      setModalError(err.message || 'আরজিবি লেনদেন সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'আরজিবি লেনদেন সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmitting(false);
     }
@@ -284,7 +290,7 @@ export const RGBManagement: React.FC<RGBManagementProps> = ({
       setFeedbackBanner({ type: 'success', message: 'আরজিবি রেকর্ডটি সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteRecordId(null);
-      setFeedbackBanner({ type: 'error', message: 'রেকর্ড মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'রেকর্ড মুছতে ত্রুটি হয়েছে') });
     }
   };
 

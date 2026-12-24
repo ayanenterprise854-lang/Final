@@ -23,7 +23,14 @@ import {
   deleteCustomer,
   deletePayment,
 } from '../services/customerService';
-import { formatBDT, formatBengaliDate, toBengaliNumber, getLocalISODate } from '../utils/bengaliUtils';
+import {
+  formatBDT,
+  formatBengaliDate,
+  toBengaliNumber,
+  getLocalISODate,
+  isInvoiceDraft,
+  formatAppError,
+} from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
 interface CustomerLedgerProps {
@@ -91,23 +98,25 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
     setPaymentMethod('cash');
     setPayNote('');
 
-    // Preselect linked invoice from customer dues if available
+    // Only preselect a non-draft invoice that is actually linked to this customer
+    const confirmedInvoices = invoices.filter(
+      (inv) => !inv.isDraft && inv.status !== 'draft'
+    );
     const linkedDue = customerDues.find(
       (d) =>
         (d.customerId === cust.id || d.customerShop === cust.shopName) &&
         d.invoiceId &&
-        invoices.some((inv) => inv.id === d.invoiceId && (inv.dueAmount || 0) > 0)
+        confirmedInvoices.some((inv) => inv.id === d.invoiceId && (inv.dueAmount || 0) > 0)
     );
 
     const matchingInv = linkedDue
-      ? invoices.find((inv) => inv.id === linkedDue.invoiceId)
-      : invoices.find(
+      ? confirmedInvoices.find((inv) => inv.id === linkedDue.invoiceId)
+      : confirmedInvoices.find(
           (inv) =>
             (inv.customerId === cust.id ||
-              inv.customerShop === cust.shopName ||
-              (inv.customerShop && inv.customerShop.includes(cust.shopName))) &&
+              (cust.shopName && inv.customerShop === cust.shopName)) &&
             (inv.dueAmount || 0) > 0
-        ) || invoices.find((inv) => (inv.dueAmount || 0) > 0);
+        );
 
     setPayInvoiceId(matchingInv?.id || '');
     setShowPaymentModal(true);
@@ -125,7 +134,8 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
       setIsCustomDueCustomer(true);
       setDueCustomerId('');
     }
-    const defaultInv = invoices.find((inv) => (inv.dueAmount || 0) > 0) || invoices[0];
+    const confirmedInvoices = invoices.filter((inv) => !isInvoiceDraft(inv));
+    const defaultInv = confirmedInvoices.find((inv) => (inv.dueAmount || 0) > 0) || confirmedInvoices[0];
     const loggedOnDefaultInv = defaultInv
       ? customerDues
           .filter((d) => d.invoiceId === defaultInv.id)
@@ -166,7 +176,7 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
       setInitialDue(0);
       onRefresh();
     } catch (err: any) {
-      setModalError(err.message || 'দোকানদার সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'দোকানদার সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSavingCustomer(false);
     }
@@ -235,7 +245,7 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
         message: `${targetShopName} এর নামে ${formatBengaliDate(dueDate)} তারিখে ${formatBDT(dueAmount)} টাকা বাকী নথিভুক্ত হয়েছে।`,
       });
     } catch (err: any) {
-      setModalError(err.message || 'বাকী সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'বাকী সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmittingDue(false);
     }
@@ -250,7 +260,7 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
       setFeedbackBanner({ type: 'success', message: 'বাকী এন্ট্রি সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteDueId(null);
-      setFeedbackBanner({ type: 'error', message: 'বাকী রেকর্ড মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'বাকী রেকর্ড মুছতে ত্রুটি হয়েছে।') });
     }
   };
 
@@ -263,7 +273,7 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
       setFeedbackBanner({ type: 'success', message: 'দোকানদারের তথ্য সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteCustomerId(null);
-      setFeedbackBanner({ type: 'error', message: 'দোকানদার মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'দোকানদার মুছতে ত্রুটি হয়েছে।') });
     }
   };
 
@@ -276,28 +286,18 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
       setFeedbackBanner({ type: 'success', message: 'ক্যাশ আদায় রেকর্ডটি মুছে ফেলা হয়েছে ও বকেয়া সমন্বয় হয়েছে।' });
     } catch (err: any) {
       setConfirmDeletePaymentId(null);
-      setFeedbackBanner({ type: 'error', message: 'আদায় রেকর্ড মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'আদায় রেকর্ড মুছতে ত্রুটি হয়েছে।') });
     }
   };
+
+  const formatPaymentError = (err: unknown): string =>
+    formatAppError(err, 'টাকা আদায়ে ত্রুটি হয়েছে');
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomer || payAmount <= 0) {
       setModalError('সঠিক টাকা ও দোকানদার নির্বাচন করুন');
       return;
-    }
-
-    let targetInvoiceId = payInvoiceId;
-    if (!targetInvoiceId) {
-      const linkedDue = customerDues.find(
-        (d) =>
-          (d.customerId === selectedCustomer.id || d.customerShop === selectedCustomer.shopName) &&
-          d.invoiceId &&
-          invoices.some((inv) => inv.id === d.invoiceId && (inv.dueAmount || 0) > 0)
-      );
-      if (linkedDue?.invoiceId) {
-        targetInvoiceId = linkedDue.invoiceId;
-      }
     }
 
     setModalError(null);
@@ -309,16 +309,18 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
         paymentMethod,
         payNote || 'বাকি আদায়',
         userProfile?.displayName || 'ম্যানেজার',
-        targetInvoiceId || undefined
+        payInvoiceId || undefined
       );
       setShowPaymentModal(false);
       onRefresh();
       setFeedbackBanner({
         type: 'success',
-        message: `${selectedCustomer.shopName} হতে ${formatBDT(payAmount)} টাকা আদায় সফল হয়েছে এবং চালানের বকেয়া সমন্বয় হয়েছে।`,
+        message: payInvoiceId
+          ? `${selectedCustomer.shopName} হতে ${formatBDT(payAmount)} টাকা আদায় সফল হয়েছে এবং চালানের বকেয়া সমন্বয় হয়েছে।`
+          : `${selectedCustomer.shopName} হতে ${formatBDT(payAmount)} টাকা সাধারণ বকেয়া আদায় সফল হয়েছে।`,
       });
     } catch (err: any) {
-      setModalError(err.message || 'টাকা আদায়ে ত্রুটি হয়েছে');
+      setModalError(formatPaymentError(err));
     } finally {
       setIsSubmittingPayment(false);
     }
@@ -1357,11 +1359,13 @@ export const CustomerLedger: React.FC<CustomerLedgerProps> = ({
                   className="w-full p-2 border border-slate-300 rounded-lg bg-white font-medium text-xs text-slate-800"
                 >
                   <option value="">সকল বাকির সাধারণ সমন্বয় (কোনো নির্দিষ্ট চালান নয়)</option>
-                  {invoices.map((inv) => (
-                    <option key={inv.id} value={inv.id}>
-                      {inv.invoiceNumber} - {inv.vanName || inv.customerShop} ({inv.deliveryDate || inv.createdAt.slice(0, 10)}) {inv.dueAmount ? `(বাকি ৳${inv.dueAmount})` : (inv.status === 'paid' ? '(পরিশোধিত)' : '')}
-                    </option>
-                  ))}
+                  {invoices
+                    .filter((inv) => !inv.isDraft && inv.status !== 'draft')
+                    .map((inv) => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.invoiceNumber} - {inv.vanName || inv.customerShop} ({inv.deliveryDate || inv.createdAt.slice(0, 10)}) {inv.dueAmount ? `(বাকি ৳${inv.dueAmount})` : (inv.status === 'paid' ? '(পরিশোধিত)' : '')}
+                      </option>
+                    ))}
                 </select>
                 <p className="text-[10px] text-slate-500 mt-0.5">
                   * চালান নির্বাচন করলে উক্ত চালানের বাকি সমন্বয় হয়ে পরিশোধিত হিসেবে চিহ্নিত হবে

@@ -46,6 +46,7 @@ import {
   isInvoiceDraft,
   getDateRangeList,
   parseLocalDate,
+  formatAppError,
 } from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
@@ -278,7 +279,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       setShowProductModal(false);
       onRefresh();
     } catch (err: any) {
-      setModalError(err.message || 'পণ্য সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'পণ্য সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSavingProduct(false);
     }
@@ -300,7 +301,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
     } catch (err: any) {
       setFeedbackBanner({
         type: 'error',
-        message: 'প্রোডাক্ট কোড বসাতে ত্রুটি: ' + (err.message || 'পুনরায় চেষ্টা করুন'),
+        message: formatAppError(err, 'প্রোডাক্ট কোড বসাতে ত্রুটি হয়েছে। পুনরায় চেষ্টা করুন'),
       });
     } finally {
       setIsAssigningCodes(false);
@@ -318,7 +319,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       setFeedbackBanner({ type: 'success', message: `পণ্য "${deletedName}" সফলভাবে মুছে ফেলা হয়েছে।` });
     } catch (err: any) {
       setConfirmDeleteProduct(null);
-      setFeedbackBanner({ type: 'error', message: 'পণ্য মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'পণ্য মুছতে ত্রুটি হয়েছে') });
     } finally {
       setIsDeletingProduct(false);
     }
@@ -401,7 +402,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       });
       onRefresh();
     } catch (err: any) {
-      setModalError(err.message || 'চালান গ্রহণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'চালান গ্রহণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmittingStockIn(false);
     }
@@ -420,7 +421,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
     } catch (err: any) {
       setFeedbackBanner({
         type: 'error',
-        message: 'অনুমোদন ব্যর্থ হয়েছে: ' + (err.message || 'অনুমতি বা স্টক যাচাই করুন'),
+        message: formatAppError(err, 'অনুমোদন ব্যর্থ হয়েছে। অনুমতি বা স্টক যাচাই করুন'),
       });
     } finally {
       setProcessingReceiptId(null);
@@ -449,7 +450,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       setConfirmRejectReceipt(null);
       setFeedbackBanner({
         type: 'error',
-        message: 'চালান বাতিল করতে ত্রুটি: ' + (err.message || 'পুনরায় চেষ্টা করুন'),
+        message: formatAppError(err, 'চালান বাতিল করতে ত্রুটি হয়েছে। পুনরায় চেষ্টা করুন'),
       });
     } finally {
       setProcessingReceiptId(null);
@@ -472,7 +473,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({
       setConfirmDeleteReceipt(null);
       setFeedbackBanner({
         type: 'error',
-        message: 'হিস্ট্রি মুছতে ত্রুটি: ' + (err.message || 'পুনরায় চেষ্টা করুন'),
+        message: formatAppError(err, 'হিস্ট্রি মুছতে ত্রুটি হয়েছে। পুনরায় চেষ্টা করুন'),
       });
     } finally {
       setIsDeletingReceipt(false);

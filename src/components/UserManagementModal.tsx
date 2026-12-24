@@ -4,6 +4,7 @@ import { collection, deleteDoc, doc, getDocs, setDoc } from 'firebase/firestore'
 import { db } from '../firebase/config';
 import { RoleAssignment, UserRole } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { clampStr, formatAppError } from '../utils/bengaliUtils';
 
 interface UserManagementModalProps {
   isOpen: boolean;
@@ -72,9 +73,9 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
     setSuccessMsg(null);
 
     const slots: { role: UserRole; email: string; displayName: string; label: string }[] = [
-      { role: 'admin', email: normalizeEmail(adminEmail), displayName: adminName.trim() || 'অ্যাডমিন', label: 'অ্যাডমিন' },
-      { role: 'manager', email: normalizeEmail(managerEmail), displayName: managerName.trim() || 'ম্যানেজার', label: 'ম্যানেজার' },
-      { role: 'delivery_staff', email: normalizeEmail(deliveryEmail), displayName: deliveryName.trim() || 'ডেলিভারি ম্যান', label: 'ডেলিভারি ম্যান' },
+      { role: 'admin', email: normalizeEmail(adminEmail), displayName: clampStr(adminName, 100) || 'অ্যাডমিন', label: 'অ্যাডমিন' },
+      { role: 'manager', email: normalizeEmail(managerEmail), displayName: clampStr(managerName, 100) || 'ম্যানেজার', label: 'ম্যানেজার' },
+      { role: 'delivery_staff', email: normalizeEmail(deliveryEmail), displayName: clampStr(deliveryName, 100) || 'ডেলিভারি ম্যান', label: 'ডেলিভারি ম্যান' },
     ];
 
     const populated = slots.filter((s) => s.email.length > 0);
@@ -99,7 +100,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
     setSaving(true);
     try {
       const now = new Date().toISOString();
-      const updater = currentUser?.email || ROOT_OWNER_EMAIL;
+      const updater = clampStr(currentUser?.email || ROOT_OWNER_EMAIL, 128);
 
       // Delete old assignments that are no longer in the 3 slots
       const targetEmails = new Set(populated.map((s) => s.email));
@@ -128,7 +129,7 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
       setSuccessMsg('৩ ইউজারের অ্যাক্সেস ও ভূমিকা সফলভাবে সংরক্ষিত হয়েছে!');
     } catch (err: any) {
       console.error('Failed to save role assignments:', err);
-      setErrorMsg(err?.message || 'ইউজার সেটআপ সংরক্ষণ করা যায়নি।');
+      setErrorMsg(formatAppError(err, 'ইউজার সেটআপ সংরক্ষণ করা যায়নি।'));
     } finally {
       setSaving(false);
     }
@@ -205,14 +206,14 @@ export const UserManagementModal: React.FC<UserManagementModalProps> = ({ isOpen
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 font-bold text-sky-950 text-sm">
                     <Eye className="w-4 h-4 text-sky-600" />
-                    <span>১. অ্যাডমিন ইউজার (শুধু দেখতে পারবে)</span>
+                    <span>১. অ্যাডমিন ইউজার (তদারকি, অনুমোদন ও ডিলিট)</span>
                   </div>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-                    Read-Only Access
+                    Admin Oversight
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-600">
-                  সব ড্যাশবোর্ড, চালান, বাকি খাতা, স্টক, RGB ও লাভ-ক্ষতি রিপোর্ট দেখতে পারবে; কোনো এন্ট্রি বা পরিবর্তন করতে পারবে না।
+                  সব ড্যাশবোর্ড ও রিপোর্ট দেখতে, স্টক-ইন চালান অনুমোদন/বাতিল করতে, পণ্যের সম্পূর্ণ তথ্য এডিট করতে ও যেকোনো ডাটা ডিলিট/রিসেট করতে পারবে (দৈনিক চালান ও বাকি আদায় কেবল ম্যানেজার করবে)।
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>

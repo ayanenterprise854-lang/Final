@@ -45,7 +45,7 @@ service cloud.firestore {
     }
 
     function hasRoleAssignment() {
-      return isSignedIn() && exists(roleAssignmentPath());
+      return exists(roleAssignmentPath());
     }
 
     function assignedRole() {
@@ -55,7 +55,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         (hasRoleAssignment() && assignedRole() == 'admin') ||
-        (!hasRoleAssignment() && isRootOwner())
+        (!hasRoleAssignment() && authEmail() == 'ayanenterprise854@gmail.com')
       );
     }
 
@@ -76,7 +76,7 @@ service cloud.firestore {
     }
 
     function isOptString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isReqString(data, key, minLen, maxLen) {
@@ -84,11 +84,23 @@ service cloud.firestore {
     }
 
     function isOptNonNegNumber(data, key) {
-      return !(key in data) || ((data[key] is int || data[key] is float) && data[key] >= 0);
+      return !(key in data) || data[key] == null || ((data[key] is int || data[key] is float) && data[key] >= 0);
     }
 
     function isReqNonNegNumber(data, key) {
       return (key in data) && (data[key] is int || data[key] is float) && data[key] >= 0;
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function changedKeys() {
+      return incoming().diff(existing()).affectedKeys();
+    }
+
+    function addedKeys() {
+      return incoming().diff(existing()).addedKeys();
     }
 
     // --- Validation Blueprints ---
@@ -118,7 +130,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'productCode', 'productCodeEdited', 'name', 'brand', 'sizeVariant', 'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'createdAt', 'updatedAt'])
         && isOptString(data, 'id', 128)
         && isOptString(data, 'productCode', 40)
-        && (!('productCodeEdited' in data) || data.productCodeEdited is bool)
+        && isOptBool(data, 'productCodeEdited')
         && isReqString(data, 'name', 1, 100)
         && isReqString(data, 'brand', 1, 80)
         && isReqString(data, 'sizeVariant', 1, 50)
@@ -129,6 +141,22 @@ service cloud.firestore {
         && isOptNonNegNumber(data, 'minAlertStock')
         && isOptString(data, 'createdAt', 64)
         && isOptString(data, 'updatedAt', 64);
+    }
+
+    function isValidProductUpdate(data) {
+      let changed = changedKeys();
+      return addedKeys().hasOnly(['productCode', 'productCodeEdited', 'name', 'brand', 'sizeVariant', 'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt'])
+        && (!changed.hasAny(['productCode']) || isOptString(data, 'productCode', 40))
+        && (!changed.hasAny(['productCodeEdited']) || isOptBool(data, 'productCodeEdited'))
+        && (!changed.hasAny(['name']) || isReqString(data, 'name', 1, 100))
+        && (!changed.hasAny(['brand']) || isReqString(data, 'brand', 1, 80))
+        && (!changed.hasAny(['sizeVariant']) || isReqString(data, 'sizeVariant', 1, 50))
+        && (!changed.hasAny(['bottlesPerCarton']) || isOptNonNegNumber(data, 'bottlesPerCarton'))
+        && (!changed.hasAny(['costPrice']) || isReqNonNegNumber(data, 'costPrice'))
+        && (!changed.hasAny(['salePrice']) || isReqNonNegNumber(data, 'salePrice'))
+        && (!changed.hasAny(['stockCartons']) || (data.stockCartons is int || data.stockCartons is float))
+        && (!changed.hasAny(['minAlertStock']) || isOptNonNegNumber(data, 'minAlertStock'))
+        && (!changed.hasAny(['updatedAt']) || isOptString(data, 'updatedAt', 64));
     }
 
     function isValidStockReceipt(data) {
@@ -169,6 +197,19 @@ service cloud.firestore {
         && isOptString(data, 'updatedAt', 64);
     }
 
+    function isValidCustomerUpdate(data) {
+      let changed = changedKeys();
+      return addedKeys().hasOnly(['name', 'shopName', 'phone', 'address', 'dueBalance', 'totalBilled', 'totalPaid', 'updatedAt'])
+        && (!changed.hasAny(['name']) || isReqString(data, 'name', 1, 100))
+        && (!changed.hasAny(['shopName']) || isReqString(data, 'shopName', 1, 120))
+        && (!changed.hasAny(['phone']) || isOptString(data, 'phone', 30))
+        && (!changed.hasAny(['address']) || isOptString(data, 'address', 200))
+        && (!changed.hasAny(['dueBalance']) || isOptNonNegNumber(data, 'dueBalance'))
+        && (!changed.hasAny(['totalBilled']) || isOptNonNegNumber(data, 'totalBilled'))
+        && (!changed.hasAny(['totalPaid']) || isOptNonNegNumber(data, 'totalPaid'))
+        && (!changed.hasAny(['updatedAt']) || isOptString(data, 'updatedAt', 64));
+    }
+
     function isValidCustomerDue(data) {
       return data.keys().hasAll(['customerId', 'customerName', 'customerShop', 'amount', 'dueDate'])
         && data.keys().hasOnly(['id', 'customerId', 'customerName', 'customerShop', 'invoiceId', 'invoiceNumber', 'amount', 'dueDate', 'note', 'recordedBy', 'createdAt'])
@@ -186,8 +227,9 @@ service cloud.firestore {
     }
 
     function isValidInvoice(data) {
-      return data.keys().hasAll(['invoiceNumber', 'items', 'grossTotal', 'totalDiscount', 'netTotal', 'status'])
-        && data.keys().hasOnly([
+      let keys = data.keys();
+      return keys.hasAll(['invoiceNumber', 'items', 'grossTotal', 'totalDiscount', 'netTotal', 'status'])
+        && keys.hasOnly([
           'id', 'invoiceNumber', 'deliveryDate', 'vanName', 'isDailyDispatch',
           'customerId', 'customerName', 'customerShop', 'customerPhone', 'isCustomCustomer',
           'items', 'inlineReturns', 'inlineReturnCredit',
@@ -200,46 +242,47 @@ service cloud.firestore {
           'returnCount', 'returnTotalCredit', 'netAfterReturns', 'note',
           'createdAt', 'createdBy', 'updatedAt'
         ])
-        && isOptString(data, 'id', 128)
         && isReqString(data, 'invoiceNumber', 1, 50)
-        && isOptString(data, 'deliveryDate', 30)
-        && isOptString(data, 'vanName', 100)
-        && (!('isDailyDispatch' in data) || data.isDailyDispatch is bool)
-        && isOptString(data, 'customerId', 128)
-        && isOptString(data, 'customerName', 100)
-        && isOptString(data, 'customerShop', 120)
-        && isOptString(data, 'customerPhone', 30)
-        && (!('isCustomCustomer' in data) || data.isCustomCustomer is bool)
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
-        && data.items[0] is map
-        && (!('inlineReturns' in data) || (data.inlineReturns is list && data.inlineReturns.size() <= 100 && (data.inlineReturns.size() == 0 || data.inlineReturns[0] is map)))
-        && isOptNonNegNumber(data, 'inlineReturnCredit')
+        && (!('inlineReturns' in data) || data.inlineReturns == null || (data.inlineReturns is list && data.inlineReturns.size() <= 100))
+        && (!('draftDamages' in data) || data.draftDamages == null || (data.draftDamages is list && data.draftDamages.size() <= 100))
         && isReqNonNegNumber(data, 'grossTotal')
         && isReqNonNegNumber(data, 'totalDiscount')
-        && isOptNonNegNumber(data, 'totalCommission')
         && isReqNonNegNumber(data, 'netTotal')
-        && isOptNonNegNumber(data, 'damageDeduction')
-        && isOptNonNegNumber(data, 'expenseDeduction')
+        && data.status in ['paid', 'partial', 'unpaid', 'returned', 'draft']
+        && isOptNonNegNumber(data, 'paidAmount')
+        && isOptNonNegNumber(data, 'dueAmount')
         && isOptNonNegNumber(data, 'rgbDepositReceived')
         && isOptNonNegNumber(data, 'rgbDepositRefunded')
         && isOptString(data, 'rgbDepositNote', 200)
-        && isOptNonNegNumber(data, 'customerDuesTotal')
-        && isOptNonNegNumber(data, 'paidAmount')
-        && isOptNonNegNumber(data, 'dueAmount')
-        && isOptString(data, 'deliveryStaffId', 128)
-        && isOptString(data, 'deliveryStaffName', 100)
-        && isOptNonNegNumber(data, 'commissionAmount')
-        && data.status in ['paid', 'partial', 'unpaid', 'returned', 'draft']
-        && (!('isDraft' in data) || data.isDraft is bool)
-        && isOptString(data, 'confirmedAt', 64)
-        && (!('draftDamages' in data) || (data.draftDamages is list && data.draftDamages.size() <= 100 && (data.draftDamages.size() == 0 || data.draftDamages[0] is map)))
-        && isOptNonNegNumber(data, 'returnCount')
-        && isOptNonNegNumber(data, 'returnTotalCredit')
-        && isOptNonNegNumber(data, 'netAfterReturns')
-        && isOptString(data, 'note', 300)
-        && isOptString(data, 'createdAt', 64)
-        && isOptString(data, 'createdBy', 128)
-        && isOptString(data, 'updatedAt', 64);
+        && isOptString(data, 'vanName', 100)
+        && isOptString(data, 'customerName', 100)
+        && isOptString(data, 'customerShop', 120)
+        && isOptString(data, 'note', 300);
+    }
+
+    function isValidInvoiceUpdate(data) {
+      let changed = changedKeys();
+      return addedKeys().hasOnly([
+          'items', 'deliveryDate', 'vanName', 'deliveryStaffName',
+          'grossTotal', 'totalDiscount', 'totalCommission', 'netTotal',
+          'damageDeduction', 'expenseDeduction',
+          'rgbDepositReceived', 'rgbDepositRefunded', 'rgbDepositNote',
+          'paidAmount', 'dueAmount',
+          'commissionAmount', 'status', 'isDraft', 'confirmedAt', 'draftDamages',
+          'returnCount', 'returnTotalCredit', 'netAfterReturns', 'note', 'updatedAt'
+        ])
+        && (!changed.hasAny(['items']) || (data.items is list && data.items.size() >= 1 && data.items.size() <= 100))
+        && (!changed.hasAny(['draftDamages']) || data.draftDamages == null || (data.draftDamages is list && data.draftDamages.size() <= 100))
+        && (!changed.hasAny(['grossTotal']) || isReqNonNegNumber(data, 'grossTotal'))
+        && (!changed.hasAny(['totalDiscount']) || isReqNonNegNumber(data, 'totalDiscount'))
+        && (!changed.hasAny(['netTotal']) || isReqNonNegNumber(data, 'netTotal'))
+        && (!changed.hasAny(['paidAmount']) || isOptNonNegNumber(data, 'paidAmount'))
+        && (!changed.hasAny(['dueAmount']) || isOptNonNegNumber(data, 'dueAmount'))
+        && (!changed.hasAny(['status']) || data.status in ['paid', 'partial', 'unpaid', 'returned', 'draft'])
+        && (!changed.hasAny(['note']) || isOptString(data, 'note', 300))
+        && (!changed.hasAny(['rgbDepositNote']) || isOptString(data, 'rgbDepositNote', 200))
+        && (!changed.hasAny(['vanName']) || isOptString(data, 'vanName', 100));
     }
 
     function isValidInvoiceReturn(data) {
@@ -389,31 +432,37 @@ service cloud.firestore {
       allow get: if canViewAllBusiness() && isValidId(productId);
       allow list: if canViewAllBusiness();
       allow create: if isManager() && isValidId(productId) && isValidProduct(incoming());
-      allow update: if isValidId(productId) && isValidProduct(incoming()) && (
-        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow update: if isValidId(productId) && isValidProductUpdate(incoming()) && (
+        (isAdmin() && changedKeys().hasOnly([
           'productCode', 'productCodeEdited', 'name', 'brand', 'sizeVariant',
           'bottlesPerCarton', 'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt'
         ]) && (
-          !incoming().diff(existing()).affectedKeys().hasAny(['productCode'])
+          !changedKeys().hasAny(['productCode'])
           || !('productCode' in existing())
+          || existing().productCode == null
           || existing().productCode == ''
           || !('productCodeEdited' in existing())
+          || existing().productCodeEdited == null
           || existing().productCodeEdited == false
         ) && (
           !('productCodeEdited' in existing())
+          || existing().productCodeEdited == null
           || existing().productCodeEdited == false
           || incoming().productCodeEdited == true
         )) ||
-        (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+        (isManager() && changedKeys().hasOnly([
           'costPrice', 'salePrice', 'stockCartons', 'minAlertStock', 'updatedAt', 'productCode', 'productCodeEdited'
         ]) && (
-          !incoming().diff(existing()).affectedKeys().hasAny(['productCode'])
+          !changedKeys().hasAny(['productCode'])
           || !('productCode' in existing())
+          || existing().productCode == null
           || existing().productCode == ''
           || !('productCodeEdited' in existing())
+          || existing().productCodeEdited == null
           || existing().productCodeEdited == false
         ) && (
           !('productCodeEdited' in existing())
+          || existing().productCodeEdited == null
           || existing().productCodeEdited == false
           || incoming().productCodeEdited == true
         ))
@@ -427,12 +476,14 @@ service cloud.firestore {
       allow list: if canViewAllBusiness();
       allow create: if isManager() && isValidId(receiptId) && isValidStockReceipt(incoming())
         && (!('status' in incoming()) || incoming().status == 'pending');
-      allow update: if isAdmin() && isValidId(receiptId) && isValidStockReceipt(incoming())
+      allow update: if isAdmin() && isValidId(receiptId)
         && existing().status == 'pending'
         && incoming().status in ['approved', 'rejected']
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'approvedBy', 'approvedAt', 'rejectionReason'
-        ]);
+        && addedKeys().hasOnly(['status', 'approvedBy', 'approvedAt', 'rejectionReason'])
+        && changedKeys().hasOnly(['status', 'approvedBy', 'approvedAt', 'rejectionReason'])
+        && isOptString(incoming(), 'approvedBy', 128)
+        && isOptString(incoming(), 'approvedAt', 64)
+        && isOptString(incoming(), 'rejectionReason', 300);
       allow delete: if isAdmin() && isValidId(receiptId);
     }
 
@@ -441,11 +492,11 @@ service cloud.firestore {
       allow get: if canViewAllBusiness() && isValidId(customerId);
       allow list: if canViewAllBusiness();
       allow create: if isManager() && isValidId(customerId) && isValidCustomer(incoming());
-      allow update: if isValidId(customerId) && isValidCustomer(incoming()) && (
-        (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow update: if isValidId(customerId) && isValidCustomerUpdate(incoming()) && (
+        (isManager() && changedKeys().hasOnly([
           'name', 'shopName', 'phone', 'address', 'dueBalance', 'totalBilled', 'totalPaid', 'updatedAt'
         ])) ||
-        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+        (isAdmin() && changedKeys().hasOnly([
           'dueBalance', 'totalPaid', 'updatedAt'
         ]))
       );
@@ -466,8 +517,8 @@ service cloud.firestore {
       allow get: if canViewAllBusiness() && isValidId(invoiceId);
       allow list: if canViewAllBusiness();
       allow create: if isManager() && isValidId(invoiceId) && isValidInvoice(incoming());
-      allow update: if isValidId(invoiceId) && isValidInvoice(incoming()) && (
-        (isManager() && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow update: if isValidId(invoiceId) && isValidInvoiceUpdate(incoming()) && (
+        (isManager() && changedKeys().hasOnly([
           'items', 'deliveryDate', 'vanName', 'deliveryStaffName',
           'grossTotal', 'totalDiscount', 'totalCommission', 'netTotal',
           'damageDeduction', 'expenseDeduction',
@@ -476,7 +527,7 @@ service cloud.firestore {
           'commissionAmount', 'status', 'isDraft', 'confirmedAt', 'draftDamages',
           'returnCount', 'returnTotalCredit', 'netAfterReturns', 'note', 'updatedAt'
         ])) ||
-        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+        (isAdmin() && changedKeys().hasOnly([
           'paidAmount', 'dueAmount', 'status', 'updatedAt'
         ]))
       );

@@ -37,6 +37,7 @@ import {
   isInvoiceDraft,
   isInvoiceEditLocked,
   getInvoiceRemainingEditLabel,
+  formatAppError,
 } from '../utils/bengaliUtils';
 import { computeDailyIncomeExpenseSummary } from '../utils/dailyLedgerUtils';
 import { useAuth } from '../context/AuthContext';
@@ -614,7 +615,7 @@ export const DailyDeliveryKhataModal: React.FC<DailyDeliveryKhataModalProps> = (
       onSaved(saved);
       setSuccessInvoice(saved);
     } catch (err: any) {
-      setErrorMessage(err.message || 'ডেলিভারি খাতা চালান সংরক্ষণ করা যায়নি');
+      setErrorMessage(formatAppError(err, 'ডেলিভারি খাতা চালান সংরক্ষণ করা যায়নি'));
     } finally {
       setIsSubmitting(false);
       setSubmittingMode(null);

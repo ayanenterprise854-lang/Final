@@ -3,6 +3,7 @@ import {
   doc,
   getDocs,
   getDoc,
+  setDoc,
   query,
   orderBy,
   runTransaction,
@@ -10,7 +11,16 @@ import {
   deleteDoc,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
-import { getLocalISODate, isInvoiceDraft, isInvoiceEditLocked } from '../utils/bengaliUtils';
+import {
+  getLocalISODate,
+  isInvoiceDraft,
+  isInvoiceEditLocked,
+  clampStr,
+  nonNegRound2,
+  isLocalValidationError,
+  stripUndefined,
+} from '../utils/bengaliUtils';
+import { buildPermissionDiag, ALLOWED_KEYS, WriteDiagPayload } from '../utils/firestoreDiag';
 import {
   DEMO_MODE,
   readDemoCollection,
@@ -410,13 +420,24 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
     });
   }
 
+  let diagPayload: WriteDiagPayload = { op: 'createInvoice', collection: INVOICES_COLLECTION };
   try {
+    if (items.length > 100) {
+      throw new Error('একটি চালানে সর্বোচ্চ ১০০ টি পণ্য লাইন যোগ করা যাবে।');
+    }
+    const cleanPaidInput = nonNegRound2(paidAmount);
+    const cleanNoteInput = clampStr(note, 300);
+    const cleanUserName = clampStr(userName, 128) || 'ম্যানেজার';
+    const cleanDeliveryStaffId = clampStr(deliveryStaffId, 128);
+    const cleanDeliveryStaffName = clampStr(deliveryStaffName, 100);
+    const cleanCommRate = nonNegRound2(ratePerCarton);
+
     return await runTransaction(db, async (transaction) => {
       const now = new Date().toISOString();
       const todayLocal = getLocalISODate();
 
       // 1. ALL READS FIRST (Customer + Unique Products across items & inlineReturns)
-      let customerId = initialCustomerId;
+      let customerId = clampStr(initialCustomerId, 128);
       let customerRef = customerId ? doc(db, CUSTOMERS_COLLECTION, customerId) : null;
       const customerSnap = customerRef ? await transaction.get(customerRef) : null;
 
@@ -441,17 +462,17 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
 
       // Resolve customer values (do NOT write yet)
       let customerName = 'ক্যাশ খদ্দের';
-      let customerShop = customCustomer?.shopName || 'সাধারণ ক্রেতা';
-      let customerPhone = customCustomer?.phone || '০১৭০০০০০০০০';
+      let customerShop = clampStr(customCustomer?.shopName, 120) || 'সাধারণ ক্রেতা';
+      let customerPhone = clampStr(customCustomer?.phone, 30) || '০১৭০০০০০০০০';
       let curDue = 0;
       let curBilled = 0;
       let curPaid = 0;
       let isNewCustomer = false;
 
       if (customCustomer && customCustomer.shopName.trim()) {
-        customerShop = customCustomer.shopName.trim();
-        customerName = customCustomer.name?.trim() || customerShop;
-        customerPhone = customCustomer.phone?.trim() || '০১৭০০০০০০০০';
+        customerShop = clampStr(customCustomer.shopName, 120);
+        customerName = clampStr(customCustomer.name, 100) || clampStr(customerShop, 100);
+        customerPhone = clampStr(customCustomer.phone, 30) || '০১৭০০০০০০০০';
 
         if (!customerSnap || !customerSnap.exists()) {
           const newCustRef = doc(collection(db, CUSTOMERS_COLLECTION));
@@ -460,21 +481,21 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
           isNewCustomer = true;
         } else {
           const existingCust = customerSnap.data() as Customer;
-          customerName = existingCust.name;
-          customerShop = existingCust.shopName;
-          customerPhone = existingCust.phone;
-          curDue = existingCust.dueBalance || 0;
-          curBilled = existingCust.totalBilled || 0;
-          curPaid = existingCust.totalPaid || 0;
+          customerName = clampStr(existingCust.name, 100) || clampStr(customerShop, 100);
+          customerShop = clampStr(existingCust.shopName, 120) || customerShop;
+          customerPhone = clampStr(existingCust.phone, 30);
+          curDue = nonNegRound2(existingCust.dueBalance);
+          curBilled = nonNegRound2(existingCust.totalBilled);
+          curPaid = nonNegRound2(existingCust.totalPaid);
         }
       } else if (customerSnap && customerSnap.exists()) {
         const existingCust = customerSnap.data() as Customer;
-        customerName = existingCust.name;
-        customerShop = existingCust.shopName;
-        customerPhone = existingCust.phone;
-        curDue = existingCust.dueBalance || 0;
-        curBilled = existingCust.totalBilled || 0;
-        curPaid = existingCust.totalPaid || 0;
+        customerName = clampStr(existingCust.name, 100) || 'দোকানদার';
+        customerShop = clampStr(existingCust.shopName, 120) || 'সাধারণ দোকান';
+        customerPhone = clampStr(existingCust.phone, 30);
+        curDue = nonNegRound2(existingCust.dueBalance);
+        curBilled = nonNegRound2(existingCust.totalBilled);
+        curPaid = nonNegRound2(existingCust.totalPaid);
       } else {
         throw new Error('অনুগ্রহ করে সঠিক দোকানদার নির্বাচন করুন অথবা কাস্টম নাম প্রদান করুন');
       }
@@ -496,38 +517,40 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
           throw new Error(`${product.name}: কার্টন সংখ্যা অবশ্যই শূন্যের বেশি হতে হবে`);
         }
 
-        const unitPrice = itemReq.unitPrice;
-        const lineGross = Math.round(itemReq.cartonQty * unitPrice * 100) / 100;
+        const unitPrice = nonNegRound2(itemReq.unitPrice);
+        const discountVal = nonNegRound2(itemReq.discountValue);
+        const qtyVal = nonNegRound2(itemReq.cartonQty);
+        const lineGross = nonNegRound2(qtyVal * unitPrice);
 
         let lineDiscount = 0;
         if (itemReq.discountType === 'percentage') {
-          lineDiscount = Math.round(lineGross * (itemReq.discountValue / 100) * 100) / 100;
+          lineDiscount = nonNegRound2(lineGross * (discountVal / 100));
         } else {
-          lineDiscount = Math.round(Math.min(lineGross, itemReq.discountValue) * 100) / 100;
+          lineDiscount = nonNegRound2(Math.min(lineGross, discountVal));
         }
 
-        const lineNet = Math.round((lineGross - lineDiscount) * 100) / 100;
+        const lineNet = nonNegRound2(Math.max(0, lineGross - lineDiscount));
 
         calculatedGross += lineGross;
         calculatedDiscount += lineDiscount;
-        totalCartons += itemReq.cartonQty;
+        totalCartons += qtyVal;
 
         stockDeltaByProductId.set(
           itemReq.productId,
-          (stockDeltaByProductId.get(itemReq.productId) || 0) - itemReq.cartonQty
+          (stockDeltaByProductId.get(itemReq.productId) || 0) - qtyVal
         );
 
         validatedItems.push({
-          productId: itemReq.productId,
-          productCode: product.productCode || '',
-          productName: product.name,
-          brand: product.brand,
-          sizeVariant: product.sizeVariant,
-          cartonQty: itemReq.cartonQty,
+          productId: clampStr(itemReq.productId, 128),
+          productCode: clampStr(product.productCode, 40),
+          productName: clampStr(product.name, 100),
+          brand: clampStr(product.brand, 80),
+          sizeVariant: clampStr(product.sizeVariant, 50),
+          cartonQty: qtyVal,
           unitPrice,
-          unitCost: product.costPrice || 0,
-          discountType: itemReq.discountType,
-          discountValue: itemReq.discountValue,
+          unitCost: nonNegRound2(product.costPrice),
+          discountType: itemReq.discountType === 'fixed' ? 'fixed' : 'percentage',
+          discountValue: discountVal,
           lineGross,
           lineDiscount,
           lineNet,
@@ -545,8 +568,8 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
         }
       }
 
-      calculatedGross = Math.round(calculatedGross * 100) / 100;
-      calculatedDiscount = Math.round(calculatedDiscount * 100) / 100;
+      calculatedGross = nonNegRound2(calculatedGross);
+      calculatedDiscount = nonNegRound2(calculatedDiscount);
 
       // 3. Process Inline Returns (calculate credits & damage entries in memory)
       let inlineReturnCredit = 0;
@@ -557,27 +580,28 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
         if (!ret.productId || (ret.cartonQty <= 0 && (!ret.loosePieces || ret.loosePieces <= 0))) {
           continue;
         }
+        if (validatedInlineReturns.length >= 100) break;
 
         const product = productMap.get(ret.productId);
         if (!product) continue;
 
-        const bottlesPerCarton = product.bottlesPerCarton || 24;
-        const cartonQty = ret.cartonQty || 0;
-        const loosePieces = ret.loosePieces || 0;
-        const lineCredit =
-          Math.round(
-            (cartonQty * ret.unitPrice + loosePieces * (ret.unitPrice / bottlesPerCarton)) * 100
-          ) / 100;
+        const bottlesPerCarton = Math.max(1, Number(product.bottlesPerCarton) || 24);
+        const cartonQty = nonNegRound2(ret.cartonQty);
+        const loosePieces = nonNegRound2(ret.loosePieces);
+        const retUnitPrice = nonNegRound2(ret.unitPrice);
+        const lineCredit = nonNegRound2(
+          cartonQty * retUnitPrice + loosePieces * (retUnitPrice / bottlesPerCarton)
+        );
 
         inlineReturnCredit += lineCredit;
 
         validatedInlineReturns.push({
-          productId: ret.productId,
-          productName: product.name,
+          productId: clampStr(ret.productId, 128),
+          productName: clampStr(product.name, 100),
           cartonQty,
           loosePieces,
-          unitPrice: ret.unitPrice,
-          condition: ret.condition,
+          unitPrice: retUnitPrice,
+          condition: (ret.condition === 'damaged' ? 'damaged' : 'good') as 'good' | 'damaged',
           lineCredit,
         });
 
@@ -589,56 +613,53 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
           );
         } else {
           const dmgRef = doc(collection(db, DAMAGES_COLLECTION));
-          const unitPieceCost = Math.round((product.costPrice / bottlesPerCarton) * 100) / 100;
+          const prodCost = nonNegRound2(product.costPrice);
+          const unitPieceCost = nonNegRound2(prodCost / bottlesPerCarton);
           const totalPieces = cartonQty * bottlesPerCarton + loosePieces;
           const damageData: DamageRecord = {
             id: dmgRef.id,
-            productId: product.id,
-            productName: product.name,
-            shopName: customerShop,
+            productId: clampStr(product.id, 128),
+            productName: clampStr(product.name, 100),
+            shopName: clampStr(customerShop, 120),
             cartonQty,
             piecesCount: totalPieces,
             unitPieceCost,
-            unitCost: product.costPrice,
-            lossCost: lineCredit > 0 ? lineCredit : Math.round(totalPieces * unitPieceCost * 100) / 100,
-            reason: `চালান চালুর সময় ${customerShop} হতে ড্যামেজ ফেরত`,
+            unitCost: prodCost,
+            lossCost: lineCredit > 0 ? lineCredit : nonNegRound2(totalPieces * unitPieceCost),
+            reason: clampStr(`চালান চালুর সময় ${customerShop} হতে ড্যামেজ ফেরত`, 300),
             damageDate: todayLocal,
             source: 'customer_return',
-            recordedBy: userName,
+            recordedBy: cleanUserName,
             createdAt: now,
           };
           pendingDamageWrites.push({ ref: dmgRef, data: damageData });
         }
       }
 
-      inlineReturnCredit = Math.round(inlineReturnCredit * 100) / 100;
-      const netTotal = Math.max(
-        0,
-        Math.round((calculatedGross - calculatedDiscount - inlineReturnCredit) * 100) / 100
-      );
-      const dueAmount = Math.max(0, Math.round((netTotal - paidAmount) * 100) / 100);
+      inlineReturnCredit = nonNegRound2(inlineReturnCredit);
+      const netTotal = nonNegRound2(calculatedGross - calculatedDiscount - inlineReturnCredit);
+      const dueAmount = nonNegRound2(netTotal - cleanPaidInput);
 
       let status: 'paid' | 'partial' | 'unpaid' = 'unpaid';
-      if (paidAmount >= netTotal && netTotal >= 0) {
+      if (cleanPaidInput >= netTotal && netTotal >= 0) {
         status = 'paid';
-      } else if (paidAmount > 0) {
+      } else if (cleanPaidInput > 0) {
         status = 'partial';
       }
 
-      const commRate = ratePerCarton || 0;
-      const commissionAmount = Math.round(totalCartons * commRate * 100) / 100;
+      const commissionAmount = nonNegRound2(totalCartons * cleanCommRate);
 
       const invoiceRef = doc(collection(db, INVOICES_COLLECTION));
       const invoiceNumber = generateInvoiceNumber();
 
-      const invoiceData: Invoice = {
+      const invoiceData: Invoice = stripUndefined({
         id: invoiceRef.id,
         invoiceNumber,
         deliveryDate: todayLocal,
-        customerId,
-        customerName,
-        customerShop,
-        customerPhone,
+        customerId: clampStr(customerId, 128),
+        customerName: clampStr(customerName, 100),
+        customerShop: clampStr(customerShop, 120),
+        customerPhone: clampStr(customerPhone, 30),
         isCustomCustomer: !!customCustomer,
         items: validatedItems,
         inlineReturns: validatedInlineReturns,
@@ -646,33 +667,33 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
         grossTotal: calculatedGross,
         totalDiscount: calculatedDiscount,
         netTotal,
-        paidAmount,
+        paidAmount: cleanPaidInput,
         dueAmount,
-        deliveryStaffId: deliveryStaffId || '',
-        deliveryStaffName: deliveryStaffName || '',
+        deliveryStaffId: cleanDeliveryStaffId,
+        deliveryStaffName: cleanDeliveryStaffName,
         commissionAmount,
         status,
         returnCount: 0,
         returnTotalCredit: 0,
         netAfterReturns: netTotal,
-        note: note || '',
+        note: cleanNoteInput,
         createdAt: now,
-        createdBy: userName,
-      };
+        createdBy: cleanUserName,
+      });
 
       // 4. ALL WRITES AFTER ALL READS
       if (customerRef) {
-        const newDue = Math.round((curDue + dueAmount) * 100) / 100;
-        const newBilled = Math.round((curBilled + netTotal) * 100) / 100;
-        const newPaidTotal = Math.round((curPaid + paidAmount) * 100) / 100;
+        const newDue = nonNegRound2(curDue + dueAmount);
+        const newBilled = nonNegRound2(curBilled + netTotal);
+        const newPaidTotal = nonNegRound2(curPaid + cleanPaidInput);
 
         if (isNewCustomer) {
           const newCustData: Customer = {
             id: customerId,
-            name: customerName,
-            shopName: customerShop,
-            phone: customerPhone,
-            address: customCustomer?.address || 'ঢাকা',
+            name: clampStr(customerName, 100),
+            shopName: clampStr(customerShop, 120),
+            phone: clampStr(customerPhone, 30),
+            address: clampStr(customCustomer?.address, 200) || 'ঢাকা',
             dueBalance: newDue,
             totalBilled: newBilled,
             totalPaid: newPaidTotal,
@@ -706,33 +727,33 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
 
       transaction.set(invoiceRef, invoiceData);
 
-      if (paidAmount > 0) {
+      if (cleanPaidInput > 0) {
         const paymentRef = doc(collection(db, PAYMENTS_COLLECTION));
         const paymentData: Payment = {
           id: paymentRef.id,
-          customerId,
-          customerName,
-          customerShop,
+          customerId: clampStr(customerId, 128),
+          customerName: clampStr(customerName, 100),
+          customerShop: clampStr(customerShop, 120),
           invoiceId: invoiceRef.id,
-          amount: paidAmount,
+          amount: cleanPaidInput,
           paymentMethod: 'cash',
-          note: `চালান #${invoiceNumber} তৈরির সময় নগদ আদায়`,
-          collectedBy: userName,
+          note: clampStr(`চালান #${invoiceNumber} তৈরির সময় নগদ আদায়`, 300),
+          collectedBy: cleanUserName,
           createdAt: now,
         };
         transaction.set(paymentRef, paymentData);
       }
 
-      if (deliveryStaffId && commissionAmount > 0) {
+      if (cleanDeliveryStaffId && commissionAmount > 0) {
         const commRef = doc(collection(db, COMMISSIONS_COLLECTION));
         const commData: StaffCommission = {
           id: commRef.id,
-          staffId: deliveryStaffId,
-          staffName: deliveryStaffName || 'ডেলিভারি স্টাফ',
+          staffId: cleanDeliveryStaffId,
+          staffName: cleanDeliveryStaffName || 'ডেলিভারি স্টাফ',
           invoiceId: invoiceRef.id,
           invoiceNumber,
           cartonCount: totalCartons,
-          ratePerCarton: commRate,
+          ratePerCarton: cleanCommRate,
           totalCommission: commissionAmount,
           status: 'earned',
           createdAt: now,
@@ -740,10 +761,23 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
         transaction.set(commRef, commData);
       }
 
+      diagPayload = {
+        op: 'createInvoice',
+        collection: INVOICES_COLLECTION,
+        ids: {
+          products: Array.from(stockDeltaByProductId.keys()),
+          customers: customerRef ? [customerId] : [],
+          invoices: [invoiceRef.id],
+        },
+        docs: [{ label: 'invoice', data: invoiceData as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.invoice }],
+      };
+
       return invoiceData;
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION);
+    if (isLocalValidationError(err)) throw err;
+    const diag = await buildPermissionDiag(err, diagPayload);
+    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION, diag);
   }
 }
 
@@ -1015,18 +1049,18 @@ export async function processInvoiceReturn(payload: ReturnPayload): Promise<Invo
           const totalPieces = retReq.cartonQty * bottlesPerCarton;
           const damageData: DamageRecord = {
             id: damageRef.id,
-            productId: origItem.productId,
-            productName: origItem.productName,
-            shopName: invoice.customerShop || invoice.customerName,
-            cartonQty: retReq.cartonQty,
-            piecesCount: totalPieces,
-            unitPieceCost,
-            unitCost: pCost,
-            lossCost: Math.round(retReq.cartonQty * pCost * 100) / 100,
-            reason: `চালান #${invoice.invoiceNumber} হতে নষ্ট / ড্যামেজ ফেরত`,
+            productId: clampStr(origItem.productId, 128),
+            productName: clampStr(origItem.productName, 100),
+            shopName: clampStr(invoice.customerShop || invoice.customerName, 120),
+            cartonQty: nonNegRound2(retReq.cartonQty),
+            piecesCount: nonNegRound2(totalPieces),
+            unitPieceCost: nonNegRound2(unitPieceCost),
+            unitCost: nonNegRound2(pCost),
+            lossCost: nonNegRound2(retReq.cartonQty * pCost),
+            reason: clampStr(`চালান #${invoice.invoiceNumber} হতে নষ্ট / ড্যামেজ ফেরত`, 300),
             damageDate: todayLocal,
             source: 'customer_return',
-            recordedBy: userName,
+            recordedBy: clampStr(userName, 128) || 'ম্যানেজার',
             createdAt: now,
           };
           pendingDamageWrites.push({ ref: damageRef, data: damageData });
@@ -1079,27 +1113,28 @@ export async function processInvoiceReturn(payload: ReturnPayload): Promise<Invo
 
       const returnRef = doc(collection(db, RETURNS_COLLECTION));
       const returnNumber = generateReturnNumber();
-      const returnRecord: InvoiceReturn = {
+      const returnRecord: InvoiceReturn = stripUndefined({
         id: returnRef.id,
         returnNumber,
-        invoiceId: invoice.id,
-        invoiceNumber: invoice.invoiceNumber,
-        customerId: invoice.customerId,
-        customerName: invoice.customerName,
+        invoiceId: clampStr(invoice.id, 128),
+        invoiceNumber: clampStr(invoice.invoiceNumber, 50),
+        customerId: clampStr(invoice.customerId, 128),
+        customerName: clampStr(invoice.customerName, 100),
         returnDate: todayLocal,
         items: validatedReturnItems,
         totalCredit: totalReturnCredit,
-        refundMethod,
-        note: note || '',
-        createdBy: userName,
+        refundMethod: refundMethod === 'cash_refund' ? 'cash_refund' : 'adjust_due',
+        note: clampStr(note, 300),
+        createdBy: clampStr(userName, 128) || 'ম্যানেজার',
         createdAt: now,
-      };
+      });
 
       transaction.set(returnRef, returnRecord);
 
       return returnRecord;
     });
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.WRITE, RETURNS_COLLECTION);
   }
 }
@@ -1195,29 +1230,39 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
     asDraft = false,
   } = payload;
 
-  const cleanDepRec = Math.max(0, Math.round((parseFloat(String(rgbDepositReceived)) || 0) * 100) / 100);
-  const cleanDepRef = Math.max(0, Math.round((parseFloat(String(rgbDepositRefunded)) || 0) * 100) / 100);
-  const cleanDepNote = (rgbDepositNote || '').trim().slice(0, 200);
+  const cleanVanName = clampStr(vanName, 100) || 'ডেলিভারি ভ্যান';
+  const cleanShopLabel = clampStr(`দৈনিক ডেলিভারি চালান (${clampStr(cleanVanName, 85)})`, 120);
+  const cleanPayShopLabel = clampStr(`দৈনিক ডেলিভারি (${clampStr(cleanVanName, 90)})`, 120);
+  const cleanUserName = clampStr(userName, 128) || 'ম্যানেজার';
+  const cleanNote = clampStr(note, 300);
+  const cleanDeliveryDate = clampStr(deliveryDate, 30) || getLocalISODate();
+  const cleanDepRec = nonNegRound2(rgbDepositReceived);
+  const cleanDepRef = nonNegRound2(rgbDepositRefunded);
+  const cleanDepNote = clampStr(rgbDepositNote, 200);
 
   if (!items || items.length === 0) {
     throw new Error('চালানে অন্তত একটি সফট ড্রিংক আইটেম যোগ করুন');
   }
+  if (items.length > 100) {
+    throw new Error('একটি চালানে সর্বোচ্চ ১০০ টি পণ্য লাইন যোগ করা যাবে।');
+  }
 
   const sanitizedDraftDamages: DeliverySheetDamageInput[] = damages
     .filter((d) => {
-      const lc = parseFloat(String(d.lossCost)) || 0;
-      const pc = parseFloat(String(d.piecesCount)) || 0;
+      const lc = nonNegRound2(d.lossCost);
+      const pc = nonNegRound2(d.piecesCount);
       return lc > 0 || pc > 0;
     })
+    .slice(0, 100)
     .map((d) => ({
-      productId: d.productId || '',
-      productName: d.productName || 'ড্রিংক আইটেম',
-      shopName: d.shopName?.trim() || vanName,
-      piecesCount: parseFloat(String(d.piecesCount)) || 0,
-      cartonQty: parseFloat(String(d.cartonQty)) || 0,
-      unitPieceCost: parseFloat(String(d.unitPieceCost)) || 0,
-      lossCost: Math.round((parseFloat(String(d.lossCost)) || 0) * 100) / 100,
-      reason: d.reason || '',
+      productId: clampStr(d.productId, 128),
+      productName: clampStr(d.productName, 100) || 'ড্রিংক আইটেম',
+      shopName: clampStr(d.shopName, 120) || cleanVanName,
+      piecesCount: nonNegRound2(d.piecesCount),
+      cartonQty: nonNegRound2(d.cartonQty),
+      unitPieceCost: nonNegRound2(d.unitPieceCost),
+      lossCost: nonNegRound2(d.lossCost),
+      reason: clampStr(d.reason, 300),
     }));
 
   if (DEMO_MODE) {
@@ -1557,7 +1602,131 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
     });
   }
 
+  let diagPayload: WriteDiagPayload = {
+    op: asDraft ? 'createDailyDeliverySheet(draft)' : 'createDailyDeliverySheet(confirm)',
+    collection: INVOICES_COLLECTION,
+  };
   try {
+    if (asDraft) {
+      const now = new Date().toISOString();
+      const uniqueProductIds = Array.from(new Set(items.map((it) => it.productId).filter(Boolean)));
+      const productSnaps = await Promise.all(
+        uniqueProductIds.map((pid) => getDoc(doc(db, PRODUCTS_COLLECTION, pid)))
+      );
+      const productMap = new Map<string, Product>();
+      uniqueProductIds.forEach((pid, idx) => {
+        if (productSnaps[idx].exists()) {
+          productMap.set(pid, productSnaps[idx].data() as Product);
+        }
+      });
+
+      const validatedItems: InvoiceItem[] = [];
+      let calculatedGross = 0;
+      let calculatedCommission = 0;
+
+      for (const itemReq of items) {
+        const product = productMap.get(itemReq.productId);
+        if (!product) {
+          throw new Error(`পণ্য পাওয়া যায়নি: আইডি ${itemReq.productId}`);
+        }
+        const deliveryQty = Math.max(0, parseFloat(String(itemReq.deliveryQty)) || 0);
+        const returnQty = Math.max(0, parseFloat(String(itemReq.returnQty)) || 0);
+        const saleQty = Math.max(0, Math.round((deliveryQty - returnQty) * 100) / 100);
+        if (deliveryQty <= 0) {
+          throw new Error(`${product.name}: ডেলিভারি কার্টন সংখ্যা অন্তত ০-এর বেশি হতে হবে`);
+        }
+        if (returnQty > deliveryQty) {
+          throw new Error(`${product.name}: ফেরত কার্টন ডেলিভারির চেয়ে বেশি হতে পারে না`);
+        }
+        const unitPrice = nonNegRound2(itemReq.unitPrice) || nonNegRound2(product.salePrice);
+        const discountValue = nonNegRound2(itemReq.discountValue);
+        const lineGross = nonNegRound2(saleQty * unitPrice);
+        const lineDiscount = nonNegRound2(lineGross * (discountValue / 100));
+        const lineNet = nonNegRound2(Math.max(0, lineGross - lineDiscount));
+        calculatedGross += lineGross;
+        calculatedCommission += lineDiscount;
+        validatedItems.push({
+          productId: clampStr(itemReq.productId, 128),
+          productCode: clampStr(product.productCode, 40),
+          productName: clampStr(product.name, 100),
+          brand: clampStr(product.brand, 80),
+          sizeVariant: clampStr(product.sizeVariant, 50),
+          deliveryQty,
+          returnQty,
+          cartonQty: saleQty,
+          unitPrice,
+          unitCost: nonNegRound2(product.costPrice),
+          discountType: 'percentage',
+          discountValue,
+          lineGross,
+          lineDiscount,
+          lineNet,
+          returnedQty: returnQty,
+        });
+      }
+
+      calculatedGross = Math.round(calculatedGross * 100) / 100;
+      calculatedCommission = Math.round(calculatedCommission * 100) / 100;
+      const subTotal = Math.max(0, Math.round((calculatedGross - calculatedCommission) * 100) / 100);
+      const draftDamageTotal = nonNegRound2(
+        sanitizedDraftDamages.reduce((s, d) => s + (d.lossCost || 0), 0)
+      );
+      const netPayable = nonNegRound2(subTotal - draftDamageTotal + cleanDepRec - cleanDepRef);
+      const paid = nonNegRound2(paidAmount);
+      const dueAmount = nonNegRound2(netPayable - paid);
+      const invoiceRef = doc(collection(db, INVOICES_COLLECTION));
+      const invoiceNumber = clampStr(
+        `DEL-${cleanDeliveryDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
+        50
+      );
+      const draftInvoice: Invoice = stripUndefined({
+        id: invoiceRef.id,
+        invoiceNumber,
+        deliveryDate: cleanDeliveryDate,
+        vanName: cleanVanName,
+        isDailyDispatch: true,
+        isDraft: true,
+        confirmedAt: '',
+        draftDamages: sanitizedDraftDamages,
+        customerId: '',
+        customerName: cleanVanName,
+        customerShop: cleanShopLabel,
+        customerPhone: '০১৭০০০০০০০০',
+        isCustomCustomer: true,
+        items: validatedItems,
+        grossTotal: calculatedGross,
+        totalDiscount: calculatedCommission,
+        totalCommission: calculatedCommission,
+        netTotal: netPayable,
+        damageDeduction: draftDamageTotal,
+        expenseDeduction: 0,
+        rgbDepositReceived: cleanDepRec,
+        rgbDepositRefunded: cleanDepRef,
+        rgbDepositNote: cleanDepNote,
+        customerDuesTotal: 0,
+        paidAmount: paid,
+        dueAmount,
+        deliveryStaffName: cleanVanName,
+        commissionAmount: calculatedCommission,
+        status: 'draft',
+        returnCount: validatedItems.reduce((sum, it) => sum + (it.returnQty || 0), 0),
+        returnTotalCredit: 0,
+        netAfterReturns: netPayable,
+        note: cleanNote || clampStr(`খসড়া ডেলিভারি চালান [তারিখ: ${cleanDeliveryDate}]`, 300),
+        createdAt: now,
+        createdBy: cleanUserName,
+        updatedAt: now,
+      });
+      diagPayload = {
+        op: 'createDailyDeliverySheet(draft/setDoc)',
+        collection: INVOICES_COLLECTION,
+        ids: { products: uniqueProductIds, invoices: [invoiceRef.id] },
+        docs: [{ label: 'invoice', data: draftInvoice as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.invoice }],
+      };
+      await setDoc(invoiceRef, draftInvoice);
+      return draftInvoice;
+    }
+
     return await runTransaction(db, async (transaction) => {
       const now = new Date().toISOString();
 
@@ -1609,12 +1778,12 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
           throw new Error(`${product.name}: ফেরত কার্টন ডেলিভারির চেয়ে বেশি হতে পারে না`);
         }
 
-        const unitPrice = parseFloat(String(itemReq.unitPrice)) || product.salePrice;
-        const discountValue = parseFloat(String(itemReq.discountValue)) || 0;
+        const unitPrice = nonNegRound2(itemReq.unitPrice) || nonNegRound2(product.salePrice);
+        const discountValue = nonNegRound2(itemReq.discountValue);
 
-        const lineGross = Math.round(saleQty * unitPrice * 100) / 100;
-        const lineDiscount = Math.round(lineGross * (discountValue / 100) * 100) / 100;
-        const lineNet = Math.round((lineGross - lineDiscount) * 100) / 100;
+        const lineGross = nonNegRound2(saleQty * unitPrice);
+        const lineDiscount = nonNegRound2(lineGross * (discountValue / 100));
+        const lineNet = nonNegRound2(Math.max(0, lineGross - lineDiscount));
 
         calculatedGross += lineGross;
         calculatedCommission += lineDiscount;
@@ -1625,16 +1794,16 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         );
 
         validatedItems.push({
-          productId: itemReq.productId,
-          productCode: product.productCode || '',
-          productName: product.name,
-          brand: product.brand,
-          sizeVariant: product.sizeVariant,
+          productId: clampStr(itemReq.productId, 128),
+          productCode: clampStr(product.productCode, 40),
+          productName: clampStr(product.name, 100),
+          brand: clampStr(product.brand, 80),
+          sizeVariant: clampStr(product.sizeVariant, 50),
           deliveryQty,
           returnQty,
           cartonQty: saleQty,
           unitPrice,
-          unitCost: product.costPrice || 0,
+          unitCost: nonNegRound2(product.costPrice),
           discountType: 'percentage',
           discountValue,
           lineGross,
@@ -1645,21 +1814,19 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
       }
 
       // Enforce non-zero and sufficient stock for every confirmed delivered product
-      if (!asDraft) {
-        for (const [pid, soldQty] of stockDeductionByProductId.entries()) {
-          const product = productMap.get(pid);
-          if (!product) continue;
-          const availableStock = Number(product.stockCartons) || 0;
-          if (availableStock <= 0) {
-            throw new Error(
-              `"${product.name}" পণ্যটি বর্তমানে স্টকে নেই (০ কার্টন)। স্টক ছাড়া চালান তৈরি করা যাবে না।`
-            );
-          }
-          if (soldQty > availableStock) {
-            throw new Error(
-              `অপর্যাপ্ত স্টক: ${product.name} (বর্তমান স্টক: ${availableStock} কার্টন, চাওয়া হয়েছে: ${soldQty} কার্টন)`
-            );
-          }
+      for (const [pid, soldQty] of stockDeductionByProductId.entries()) {
+        const product = productMap.get(pid);
+        if (!product) continue;
+        const availableStock = Number(product.stockCartons) || 0;
+        if (availableStock <= 0) {
+          throw new Error(
+            `"${product.name}" পণ্যটি বর্তমানে স্টকে নেই (০ কার্টন)। স্টক ছাড়া চালান তৈরি করা যাবে না।`
+          );
+        }
+        if (soldQty > availableStock) {
+          throw new Error(
+            `অপর্যাপ্ত স্টক: ${product.name} (বর্তমান স্টক: ${availableStock} কার্টন, চাওয়া হয়েছে: ${soldQty} কার্টন)`
+          );
         }
       }
 
@@ -1668,60 +1835,10 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
       const subTotal = Math.max(0, Math.round((calculatedGross - calculatedCommission) * 100) / 100);
 
       const invoiceRef = doc(collection(db, INVOICES_COLLECTION));
-      const invoiceNumber = `DEL-${deliveryDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
-
-      if (asDraft) {
-        const draftDamageTotal = Math.round(
-          sanitizedDraftDamages.reduce((s, d) => s + (d.lossCost || 0), 0) * 100
-        ) / 100;
-        const netPayable = Math.max(
-          0,
-          Math.round((subTotal - draftDamageTotal + cleanDepRec - cleanDepRef) * 100) / 100
-        );
-        const paid = Math.round((parseFloat(String(paidAmount)) || 0) * 100) / 100;
-        const dueAmount = Math.max(0, Math.round((netPayable - paid) * 100) / 100);
-
-        const draftInvoice: Invoice = {
-          id: invoiceRef.id,
-          invoiceNumber,
-          deliveryDate,
-          vanName,
-          isDailyDispatch: true,
-          isDraft: true,
-          confirmedAt: '',
-          draftDamages: sanitizedDraftDamages,
-          customerId: '',
-          customerName: vanName,
-          customerShop: `দৈনিক ডেলিভারি চালান (${vanName})`,
-          customerPhone: '০১৭০০০০০০০০',
-          isCustomCustomer: true,
-          items: validatedItems,
-          grossTotal: calculatedGross,
-          totalDiscount: calculatedCommission,
-          totalCommission: calculatedCommission,
-          netTotal: netPayable,
-          damageDeduction: draftDamageTotal,
-          expenseDeduction: 0,
-          rgbDepositReceived: cleanDepRec,
-          rgbDepositRefunded: cleanDepRef,
-          rgbDepositNote: cleanDepNote,
-          customerDuesTotal: 0,
-          paidAmount: paid,
-          dueAmount,
-          deliveryStaffName: vanName,
-          commissionAmount: calculatedCommission,
-          status: 'draft',
-          returnCount: validatedItems.reduce((sum, it) => sum + (it.returnQty || 0), 0),
-          returnTotalCredit: 0,
-          netAfterReturns: netPayable,
-          note: note || `খসড়া ডেলিভারি চালান [তারিখ: ${deliveryDate}]`,
-          createdAt: now,
-          createdBy: userName,
-          updatedAt: now,
-        };
-        transaction.set(invoiceRef, draftInvoice);
-        return draftInvoice;
-      }
+      const invoiceNumber = clampStr(
+        `DEL-${cleanDeliveryDate.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`,
+        50
+      );
 
       let totalDamageDeduction = 0;
       const pendingDamageWrites: { ref: ReturnType<typeof doc>; data: DamageRecord }[] = [];
@@ -1733,20 +1850,20 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         const dmgRef = doc(collection(db, DAMAGES_COLLECTION));
         const dmgData: DamageRecord = {
           id: dmgRef.id,
-          productId: dmg.productId || '',
-          productName: dmg.productName || 'ড্রিংক আইটেম',
-          shopName: dmg.shopName?.trim() || vanName,
-          cartonQty: parseFloat(String(dmg.cartonQty)) || 0,
-          piecesCount: parseFloat(String(dmg.piecesCount)) || 0,
-          unitPieceCost: parseFloat(String(dmg.unitPieceCost)) || 0,
-          unitCost: (parseFloat(String(dmg.unitPieceCost)) || 0) * 24,
+          productId: clampStr(dmg.productId, 128),
+          productName: clampStr(dmg.productName, 100) || 'ড্রিংক আইটেম',
+          shopName: clampStr(dmg.shopName, 120) || cleanVanName,
+          cartonQty: nonNegRound2(dmg.cartonQty),
+          piecesCount: nonNegRound2(dmg.piecesCount),
+          unitPieceCost: nonNegRound2(dmg.unitPieceCost),
+          unitCost: nonNegRound2((dmg.unitPieceCost || 0) * 24),
           lossCost,
-          reason: dmg.reason || `ডেলিভারি চালান #${invoiceNumber} হতে ড্যামেজ ফেরত`,
-          damageDate: deliveryDate,
+          reason: clampStr(dmg.reason, 300) || clampStr(`ডেলিভারি চালান #${invoiceNumber} হতে ড্যামেজ ফেরত`, 300),
+          damageDate: cleanDeliveryDate,
           source: 'customer_return',
           invoiceId: invoiceRef.id,
           invoiceNumber,
-          recordedBy: userName,
+          recordedBy: cleanUserName,
           createdAt: now,
         };
         pendingDamageWrites.push({ ref: dmgRef, data: dmgData });
@@ -1755,7 +1872,7 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
       let totalExpenseDeduction = 0;
       const pendingExpenseWrites: { ref: ReturnType<typeof doc>; data: Expense }[] = [];
       for (const exp of expenses) {
-        const expAmount = Math.round((parseFloat(String(exp.amount)) || 0) * 100) / 100;
+        const expAmount = nonNegRound2(exp.amount);
         if (expAmount <= 0) continue;
 
         totalExpenseDeduction += expAmount;
@@ -1763,13 +1880,13 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         const expData: Expense = {
           id: expRef.id,
           category: exp.category,
-          categoryBangla: exp.categoryBangla || 'পরিচালন খরচ',
+          categoryBangla: clampStr(exp.categoryBangla, 80) || 'পরিচালন খরচ',
           amount: expAmount,
-          description: exp.description || `চালান #${invoiceNumber} ভ্যান পরিচালন খরচ`,
-          expenseDate: deliveryDate,
+          description: clampStr(exp.description, 300) || clampStr(`চালান #${invoiceNumber} ভ্যান পরিচালন খরচ`, 300),
+          expenseDate: cleanDeliveryDate,
           invoiceId: invoiceRef.id,
           invoiceNumber,
-          recordedBy: userName,
+          recordedBy: cleanUserName,
           createdAt: now,
         };
         pendingExpenseWrites.push({ ref: expRef, data: expData });
@@ -1781,21 +1898,23 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
       const pendingDueRecords: { ref: ReturnType<typeof doc>; data: CustomerDueRecord }[] = [];
 
       for (const due of customerDues) {
-        const dAmount = Math.round((parseFloat(String(due.amount)) || 0) * 100) / 100;
+        const dAmount = nonNegRound2(due.amount);
         if (dAmount <= 0 || !due.shopName?.trim()) continue;
 
         totalCustomerDues += dAmount;
-        let custId = due.customerId;
+        let custId = clampStr(due.customerId, 128);
         const existingCust = custId ? customerMap.get(custId) : undefined;
+        const resolvedDueShop = clampStr(due.shopName, 120);
+        const resolvedDueName = clampStr(due.name, 100) || clampStr(resolvedDueShop, 100);
 
         if (!existingCust) {
           const newCustRef = doc(collection(db, CUSTOMERS_COLLECTION));
           custId = newCustRef.id;
           const newCustData: Customer = {
             id: newCustRef.id,
-            name: due.name?.trim() || due.shopName.trim(),
-            shopName: due.shopName.trim(),
-            phone: due.phone?.trim() || '০১৭০০০০০০০০',
+            name: resolvedDueName,
+            shopName: resolvedDueShop,
+            phone: clampStr(due.phone, 30) || '০১৭০০০০০০০০',
             address: 'বাজার/দোকান',
             dueBalance: dAmount,
             totalBilled: dAmount,
@@ -1805,36 +1924,35 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
           };
           pendingNewCustomers.push({ ref: newCustRef, data: newCustData });
         } else {
-          customerDueIncrement.set(custId!, (customerDueIncrement.get(custId!) || 0) + dAmount);
+          customerDueIncrement.set(custId, (customerDueIncrement.get(custId) || 0) + dAmount);
         }
 
         const dueRef = doc(collection(db, CUSTOMER_DUES_COLLECTION));
         const dueRecord: CustomerDueRecord = {
           id: dueRef.id,
           customerId: custId || dueRef.id,
-          customerName: due.name?.trim() || due.shopName.trim(),
-          customerShop: due.shopName.trim(),
+          customerName: resolvedDueName,
+          customerShop: resolvedDueShop,
           invoiceId: invoiceRef.id,
           invoiceNumber,
           amount: dAmount,
-          dueDate: deliveryDate,
-          note: due.note || `চালান #${invoiceNumber} বাকী`,
-          recordedBy: userName,
+          dueDate: cleanDeliveryDate,
+          note: clampStr(due.note, 300) || clampStr(`চালান #${invoiceNumber} বাকী`, 300),
+          recordedBy: cleanUserName,
           createdAt: now,
         };
         pendingDueRecords.push({ ref: dueRef, data: dueRecord });
       }
 
-      totalDamageDeduction = Math.round(totalDamageDeduction * 100) / 100;
-      totalExpenseDeduction = Math.round(totalExpenseDeduction * 100) / 100;
-      totalCustomerDues = Math.round(totalCustomerDues * 100) / 100;
+      totalDamageDeduction = nonNegRound2(totalDamageDeduction);
+      totalExpenseDeduction = nonNegRound2(totalExpenseDeduction);
+      totalCustomerDues = nonNegRound2(totalCustomerDues);
 
-      const netPayable = Math.max(
-        0,
-        Math.round((subTotal - totalDamageDeduction - totalExpenseDeduction + cleanDepRec - cleanDepRef) * 100) / 100
+      const netPayable = nonNegRound2(
+        subTotal - totalDamageDeduction - totalExpenseDeduction + cleanDepRec - cleanDepRef
       );
-      const paid = Math.round((parseFloat(String(paidAmount)) || 0) * 100) / 100;
-      const dueAmount = Math.max(0, Math.round((netPayable - paid) * 100) / 100);
+      const paid = nonNegRound2(paidAmount);
+      const dueAmount = nonNegRound2(netPayable - paid);
 
       let status: 'paid' | 'partial' | 'unpaid' = 'unpaid';
       if (paid >= netPayable && netPayable > 0) {
@@ -1843,18 +1961,18 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         status = 'partial';
       }
 
-      const invoiceData: Invoice = {
+      const invoiceData: Invoice = stripUndefined({
         id: invoiceRef.id,
         invoiceNumber,
-        deliveryDate,
-        vanName,
+        deliveryDate: cleanDeliveryDate,
+        vanName: cleanVanName,
         isDailyDispatch: true,
         isDraft: false,
         confirmedAt: now,
         draftDamages: [],
         customerId: '',
-        customerName: vanName,
-        customerShop: `দৈনিক ডেলিভারি চালান (${vanName})`,
+        customerName: cleanVanName,
+        customerShop: cleanShopLabel,
         customerPhone: '০১৭০০০০০০০০',
         isCustomCustomer: true,
         items: validatedItems,
@@ -1870,17 +1988,17 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         customerDuesTotal: totalCustomerDues,
         paidAmount: paid,
         dueAmount,
-        deliveryStaffName: vanName,
+        deliveryStaffName: cleanVanName,
         commissionAmount: calculatedCommission,
         status,
         returnCount: validatedItems.reduce((sum, it) => sum + (it.returnQty || 0), 0),
         returnTotalCredit: 0,
         netAfterReturns: netPayable,
-        note: note || `দৈনিক ডেলিভারি বের হওয়ার খাতা চালান [তারিখ: ${deliveryDate}]`,
+        note: cleanNote || clampStr(`দৈনিক ডেলিভারি বের হওয়ার খাতা চালান [তারিখ: ${cleanDeliveryDate}]`, 300),
         createdAt: now,
-        createdBy: userName,
+        createdBy: cleanUserName,
         updatedAt: now,
-      };
+      });
 
       // 2. ALL WRITES AFTER ALL READS
       for (const [pid, soldQty] of stockDeductionByProductId.entries()) {
@@ -1900,8 +2018,8 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         const existingCust = customerMap.get(cid);
         if (!existingCust) continue;
         transaction.update(doc(db, CUSTOMERS_COLLECTION, cid), {
-          dueBalance: Math.round(((existingCust.dueBalance || 0) + incAmt) * 100) / 100,
-          totalBilled: Math.round(((existingCust.totalBilled || 0) + incAmt) * 100) / 100,
+          dueBalance: nonNegRound2((existingCust.dueBalance || 0) + incAmt),
+          totalBilled: nonNegRound2((existingCust.totalBilled || 0) + incAmt),
           updatedAt: now,
         });
       }
@@ -1914,22 +2032,53 @@ export async function createDailyDeliverySheet(payload: CreateDailyDeliverySheet
         const paymentData: Payment = {
           id: paymentRef.id,
           customerId: '',
-          customerName: vanName,
-          customerShop: `দৈনিক ডেলিভারি (${vanName})`,
+          customerName: cleanVanName,
+          customerShop: cleanPayShopLabel,
           invoiceId: invoiceRef.id,
           amount: paid,
           paymentMethod: 'cash',
-          note: `ডেলিভারি চালান #${invoiceNumber} জমা ক্যাশ আদায়`,
-          collectedBy: userName,
+          note: clampStr(`ডেলিভারি চালান #${invoiceNumber} জমা ক্যাশ আদায়`, 300),
+          collectedBy: cleanUserName,
           createdAt: now,
         };
         transaction.set(paymentRef, paymentData);
       }
 
+      diagPayload = {
+        op: 'createDailyDeliverySheet(confirm)',
+        collection: INVOICES_COLLECTION,
+        ids: {
+          products: Array.from(stockDeductionByProductId.keys()),
+          invoices: [invoiceRef.id],
+          customers: Array.from(customerDueIncrement.keys()),
+          damages: pendingDamageWrites.map((w) => w.ref.id),
+        },
+        docs: [
+          { label: 'invoice', data: invoiceData as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.invoice },
+          ...Array.from(stockDeductionByProductId.entries())
+            .filter(([, q]) => q !== 0)
+            .map(([pid]) => ({
+              label: `product(${pid})`,
+              data: (productMap.get(pid) || {}) as unknown as Record<string, unknown>,
+              allowedKeys: ALLOWED_KEYS.product,
+            })),
+          ...pendingDamageWrites.map((w, idx) => ({
+            label: `damage(${idx})`,
+            data: w.data as unknown as Record<string, unknown>,
+            allowedKeys: ALLOWED_KEYS.damage,
+          })),
+        ],
+        notes: [
+          `writes: prod=${Array.from(stockDeductionByProductId.values()).filter((v) => v !== 0).length}, dmg=${pendingDamageWrites.length}, exp=${pendingExpenseWrites.length}, newCust=${pendingNewCustomers.length}, updCust=${customerDueIncrement.size}, due=${pendingDueRecords.length}, pay=${paid > 0 ? 1 : 0}`,
+        ],
+      };
+
       return invoiceData;
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION);
+    if (isLocalValidationError(err)) throw err;
+    const diag = await buildPermissionDiag(err, diagPayload);
+    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION, diag);
   }
 }
 
@@ -1977,19 +2126,20 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
   const sanitizeDamages = (raw: DeliverySheetDamageInput[] = [], fallbackShop: string): DeliverySheetDamageInput[] =>
     raw
       .filter((d) => {
-        const lc = parseFloat(String(d.lossCost)) || 0;
-        const pc = parseFloat(String(d.piecesCount)) || 0;
+        const lc = nonNegRound2(d.lossCost);
+        const pc = nonNegRound2(d.piecesCount);
         return lc > 0 || pc > 0;
       })
+      .slice(0, 100)
       .map((d) => ({
-        productId: d.productId || '',
-        productName: d.productName || 'ড্রিংক আইটেম',
-        shopName: d.shopName?.trim() || fallbackShop,
-        piecesCount: parseFloat(String(d.piecesCount)) || 0,
-        cartonQty: parseFloat(String(d.cartonQty)) || 0,
-        unitPieceCost: parseFloat(String(d.unitPieceCost)) || 0,
-        lossCost: Math.round((parseFloat(String(d.lossCost)) || 0) * 100) / 100,
-        reason: d.reason || '',
+        productId: clampStr(d.productId, 128),
+        productName: clampStr(d.productName, 100) || 'ড্রিংক আইটেম',
+        shopName: clampStr(d.shopName, 120) || clampStr(fallbackShop, 120),
+        piecesCount: nonNegRound2(d.piecesCount),
+        cartonQty: nonNegRound2(d.cartonQty),
+        unitPieceCost: nonNegRound2(d.unitPieceCost),
+        lossCost: nonNegRound2(d.lossCost),
+        reason: clampStr(d.reason, 300),
       }));
 
   if (DEMO_MODE) {
@@ -2300,6 +2450,11 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
     });
   }
 
+  let diagPayload: WriteDiagPayload = {
+    op: confirmDraft ? 'updateDailyDeliverySheet(confirmDraft)' : 'updateDailyDeliverySheet',
+    collection: INVOICES_COLLECTION,
+    ids: { invoices: [invoiceId] },
+  };
   try {
     return await runTransaction(db, async (transaction) => {
       const now = new Date().toISOString();
@@ -2320,8 +2475,10 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
       }
 
       const oldItems = existingInvoice.items || [];
-      const effectiveDate = deliveryDate || existingInvoice.deliveryDate || existingInvoice.createdAt.slice(0, 10);
-      const effectiveVan = vanName || existingInvoice.vanName || 'ভ্যান ডেলিভারি';
+      const effectiveDate = clampStr(deliveryDate || existingInvoice.deliveryDate || existingInvoice.createdAt.slice(0, 10), 30);
+      const effectiveVan = clampStr(vanName || existingInvoice.vanName || 'ভ্যান ডেলিভারি', 100);
+      const cleanUserName = clampStr(userName, 128) || 'ম্যানেজার';
+      const cleanNote = note !== undefined ? clampStr(note, 300) : clampStr(existingInvoice.note, 300);
 
       const uniqueProductIds = Array.from(
         new Set([
@@ -2372,27 +2529,27 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
           (newSoldByProduct.get(itemReq.productId) || 0) + newSaleQty
         );
 
-        const unitPrice = parseFloat(String(itemReq.unitPrice)) || product.salePrice;
-        const discountValue = parseFloat(String(itemReq.discountValue)) || 0;
+        const unitPrice = nonNegRound2(itemReq.unitPrice) || nonNegRound2(product.salePrice);
+        const discountValue = nonNegRound2(itemReq.discountValue);
 
-        const lineGross = Math.round(newSaleQty * unitPrice * 100) / 100;
-        const lineDiscount = Math.round(lineGross * (discountValue / 100) * 100) / 100;
-        const lineNet = Math.round((lineGross - lineDiscount) * 100) / 100;
+        const lineGross = nonNegRound2(newSaleQty * unitPrice);
+        const lineDiscount = nonNegRound2(lineGross * (discountValue / 100));
+        const lineNet = nonNegRound2(Math.max(0, lineGross - lineDiscount));
 
         calculatedGross += lineGross;
         calculatedCommission += lineDiscount;
 
         updatedItems.push({
-          productId: itemReq.productId,
-          productCode: product.productCode || '',
-          productName: product.name,
-          brand: product.brand,
-          sizeVariant: product.sizeVariant,
+          productId: clampStr(itemReq.productId, 128),
+          productCode: clampStr(product.productCode, 40),
+          productName: clampStr(product.name, 100),
+          brand: clampStr(product.brand, 80),
+          sizeVariant: clampStr(product.sizeVariant, 50),
           deliveryQty,
           returnQty,
           cartonQty: newSaleQty,
           unitPrice,
-          unitCost: product.costPrice || 0,
+          unitCost: nonNegRound2(product.costPrice),
           discountType: 'percentage',
           discountValue,
           lineGross,
@@ -2404,6 +2561,9 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
 
       if (updatedItems.length === 0) {
         throw new Error('চালানে অন্তত একটি সফট ড্রিংক আইটেম যোগ করুন');
+      }
+      if (updatedItems.length > 100) {
+        throw new Error('একটি চালানে সর্বোচ্চ ১০০ টি পণ্য লাইন যোগ করা যাবে।');
       }
 
       calculatedGross = Math.round(calculatedGross * 100) / 100;
@@ -2448,17 +2608,14 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
 
       // Case 1: Updating a draft without confirming
       if (wasDraft && !confirmDraft) {
-        const draftDamageTotal = Math.round(
-          effectiveDamages.reduce((s, d) => s + (d.lossCost || 0), 0) * 100
-        ) / 100;
-        const netPayable = Math.max(
-          0,
-          Math.round((subTotal - draftDamageTotal + effDepRec - effDepRef) * 100) / 100
+        const draftDamageTotal = nonNegRound2(
+          effectiveDamages.reduce((s, d) => s + (d.lossCost || 0), 0)
         );
-        const paid = Math.round((parseFloat(String(paidAmount)) || 0) * 100) / 100;
-        const dueAmount = Math.max(0, Math.round((netPayable - paid) * 100) / 100);
+        const netPayable = nonNegRound2(subTotal - draftDamageTotal + effDepRec - effDepRef);
+        const paid = nonNegRound2(paidAmount);
+        const dueAmount = nonNegRound2(netPayable - paid);
 
-        const updatedDraftData: Partial<Invoice> = {
+        const updatedDraftData: Partial<Invoice> = stripUndefined({
           items: updatedItems,
           deliveryDate: effectiveDate,
           vanName: effectiveVan,
@@ -2481,9 +2638,9 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
           confirmedAt: '',
           returnCount: updatedItems.reduce((sum, it) => sum + (it.returnQty || 0), 0),
           netAfterReturns: netPayable,
-          note: note !== undefined ? note : existingInvoice.note,
+          note: cleanNote,
           updatedAt: now,
-        };
+        });
         transaction.update(invoiceRef, updatedDraftData);
         return {
           ...existingInvoice,
@@ -2521,34 +2678,31 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
         const dmgRef = doc(collection(db, DAMAGES_COLLECTION));
         const dmgData: DamageRecord = {
           id: dmgRef.id,
-          productId: dmg.productId || '',
-          productName: dmg.productName || 'ড্রিংক আইটেম',
-          shopName: dmg.shopName?.trim() || effectiveVan,
-          cartonQty: parseFloat(String(dmg.cartonQty)) || 0,
-          piecesCount: parseFloat(String(dmg.piecesCount)) || 0,
-          unitPieceCost: parseFloat(String(dmg.unitPieceCost)) || 0,
-          unitCost: (parseFloat(String(dmg.unitPieceCost)) || 0) * 24,
+          productId: clampStr(dmg.productId, 128),
+          productName: clampStr(dmg.productName, 100) || 'ড্রিংক আইটেম',
+          shopName: clampStr(dmg.shopName, 120) || effectiveVan,
+          cartonQty: nonNegRound2(dmg.cartonQty),
+          piecesCount: nonNegRound2(dmg.piecesCount),
+          unitPieceCost: nonNegRound2(dmg.unitPieceCost),
+          unitCost: nonNegRound2((dmg.unitPieceCost || 0) * 24),
           lossCost,
-          reason: dmg.reason || `ডেলিভারি চালান #${existingInvoice.invoiceNumber} হতে ড্যামেজ ফেরত`,
+          reason: clampStr(dmg.reason, 300) || clampStr(`ডেলিভারি চালান #${existingInvoice.invoiceNumber} হতে ড্যামেজ ফেরত`, 300),
           damageDate: effectiveDate,
           source: 'customer_return',
           invoiceId: existingInvoice.id,
-          invoiceNumber: existingInvoice.invoiceNumber,
-          recordedBy: userName,
+          invoiceNumber: clampStr(existingInvoice.invoiceNumber, 50),
+          recordedBy: cleanUserName,
           createdAt: now,
         };
         pendingDamageWrites.push({ ref: dmgRef, data: dmgData });
       }
 
-      const baseDamageDed = wasDraft ? 0 : (Number(existingInvoice.damageDeduction) || 0);
-      const dmgDed = Math.round((baseDamageDed + addedDamageDeduction) * 100) / 100;
-      const expDed = Number(existingInvoice.expenseDeduction) || 0;
-      const netPayable = Math.max(
-        0,
-        Math.round((subTotal - dmgDed - expDed + effDepRec - effDepRef) * 100) / 100
-      );
-      const paid = Math.round((parseFloat(String(paidAmount)) || 0) * 100) / 100;
-      const dueAmount = Math.max(0, Math.round((netPayable - paid) * 100) / 100);
+      const baseDamageDed = wasDraft ? 0 : nonNegRound2(existingInvoice.damageDeduction);
+      const dmgDed = nonNegRound2(baseDamageDed + addedDamageDeduction);
+      const expDed = nonNegRound2(existingInvoice.expenseDeduction);
+      const netPayable = nonNegRound2(subTotal - dmgDed - expDed + effDepRec - effDepRef);
+      const paid = nonNegRound2(paidAmount);
+      const dueAmount = nonNegRound2(netPayable - paid);
 
       let status: 'paid' | 'partial' | 'unpaid' = 'unpaid';
       if (paid >= netPayable && netPayable > 0) {
@@ -2557,7 +2711,7 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
         status = 'partial';
       }
 
-      const updatedInvoiceData: Partial<Invoice> = {
+      const updatedInvoiceData: Partial<Invoice> = stripUndefined({
         items: updatedItems,
         deliveryDate: effectiveDate,
         vanName: effectiveVan,
@@ -2576,13 +2730,13 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
         commissionAmount: calculatedCommission,
         status,
         isDraft: false,
-        confirmedAt: wasDraft ? now : (existingInvoice.confirmedAt || existingInvoice.createdAt),
+        confirmedAt: clampStr(wasDraft ? now : (existingInvoice.confirmedAt || existingInvoice.createdAt), 64),
         draftDamages: [],
         returnCount: updatedItems.reduce((sum, it) => sum + (it.returnQty || 0), 0),
         netAfterReturns: netPayable,
-        note: note !== undefined ? note : existingInvoice.note,
+        note: cleanNote,
         updatedAt: now,
-      };
+      });
 
       // 3. ALL WRITES AFTER ALL READS
       for (const pid of uniqueProductIds) {
@@ -2610,12 +2764,12 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
           id: paymentRef.id,
           customerId: '',
           customerName: effectiveVan,
-          customerShop: `দৈনিক ডেলিভারি (${effectiveVan})`,
+          customerShop: clampStr(`দৈনিক ডেলিভারি (${clampStr(effectiveVan, 90)})`, 120),
           invoiceId: existingInvoice.id,
           amount: paid,
           paymentMethod: 'cash',
-          note: `ডেলিভারি চালান #${existingInvoice.invoiceNumber} কনফার্ম ও নগদ আদায়`,
-          collectedBy: userName,
+          note: clampStr(`ডেলিভারি চালান #${existingInvoice.invoiceNumber} কনফার্ম ও নগদ আদায়`, 300),
+          collectedBy: cleanUserName,
           createdAt: now,
         };
         transaction.set(paymentRef, paymentData);
@@ -2623,13 +2777,30 @@ export async function updateDailyDeliverySheet(payload: UpdateDailyDeliverySheet
 
       transaction.update(invoiceRef, updatedInvoiceData);
 
+      diagPayload = {
+        op: confirmDraft ? 'updateDailyDeliverySheet(confirmDraft)' : 'updateDailyDeliverySheet(edit)',
+        collection: INVOICES_COLLECTION,
+        ids: { invoices: [invoiceId], products: uniqueProductIds },
+        docs: [
+          { label: 'existingInvoice', data: existingInvoice as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.invoice },
+          ...uniqueProductIds.map((pid) => ({
+            label: `product(${pid})`,
+            data: (productMap.get(pid) || {}) as unknown as Record<string, unknown>,
+            allowedKeys: ALLOWED_KEYS.product,
+          })),
+        ],
+        notes: [`wasDraft=${wasDraft}, dmg=${pendingDamageWrites.length}, pay=${wasDraft && paid > 0 ? 1 : 0}`],
+      };
+
       return {
         ...existingInvoice,
         ...updatedInvoiceData,
       } as Invoice;
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION);
+    if (isLocalValidationError(err)) throw err;
+    const diag = await buildPermissionDiag(err, diagPayload);
+    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION, diag);
   }
 }
 
@@ -2696,8 +2867,12 @@ export async function settleInvoiceDue(
         throw new Error('এই চালানে কোনো বকেয়া বাকি নেই, এটি ইতোমধ্যে সম্পূর্ণ পরিশোধিত');
       }
 
-      const payAmt = Math.min(amount, curDue);
-      const newPaid = Math.round((curPaid + payAmt) * 100) / 100;
+      const cleanAmount = Math.round((Number(amount) || 0) * 100) / 100;
+      if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+        throw new Error('সঠিক পরিশোধের পরিমাণ লিখুন (০ এর বেশি হতে হবে)।');
+      }
+      const payAmt = Math.min(cleanAmount, curDue);
+      const newPaid = Math.max(0, Math.round((curPaid + payAmt) * 100) / 100);
       const newDue = Math.max(0, Math.round((curDue - payAmt) * 100) / 100);
       const newStatus: 'paid' | 'partial' = newDue <= 0 ? 'paid' : 'partial';
       const now = new Date().toISOString();
@@ -2712,14 +2887,14 @@ export async function settleInvoiceDue(
 
       dbData.payments.push({
         id: generateDemoId('pay'),
-        customerId: invData.customerId || '',
-        customerName: invData.customerName || invData.vanName || '',
-        customerShop: invData.customerShop || invData.vanName || '',
+        customerId: (invData.customerId || '').trim().slice(0, 128),
+        customerName: (invData.customerName || invData.vanName || '').trim().slice(0, 100),
+        customerShop: (invData.customerShop || invData.vanName || '').trim().slice(0, 120),
         invoiceId: invData.id,
         amount: payAmt,
         paymentMethod,
-        note: note || `চালান #${invData.invoiceNumber} এর বাকি পরিশোধ`,
-        collectedBy,
+        note: (note || `চালান #${invData.invoiceNumber} এর বাকি পরিশোধ`).trim().slice(0, 300),
+        collectedBy: (collectedBy || 'ম্যানেজার').trim().slice(0, 128),
         createdAt: now,
       });
 
@@ -2741,6 +2916,11 @@ export async function settleInvoiceDue(
   }
 
   try {
+    const cleanAmount = Math.round((Number(amount) || 0) * 100) / 100;
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('সঠিক পরিশোধের পরিমাণ লিখুন (০ এর বেশি হতে হবে)।');
+    }
+
     return await runTransaction(db, async (transaction) => {
       // 1. ALL READS FIRST
       const invoiceRef = doc(db, INVOICES_COLLECTION, invoiceId);
@@ -2757,16 +2937,16 @@ export async function settleInvoiceDue(
       const custRef = invData.customerId ? doc(db, CUSTOMERS_COLLECTION, invData.customerId) : null;
       const custSnap = custRef ? await transaction.get(custRef) : null;
 
-      const curPaid = Number(invData.paidAmount) || 0;
+      const curPaid = Math.max(0, Number(invData.paidAmount) || 0);
       const netBill = Number(invData.netAfterReturns !== undefined ? invData.netAfterReturns : (invData.netTotal || 0));
-      const curDue = invData.dueAmount !== undefined ? Number(invData.dueAmount) : Math.max(0, netBill - curPaid);
+      const curDue = invData.dueAmount !== undefined ? Math.max(0, Number(invData.dueAmount) || 0) : Math.max(0, netBill - curPaid);
 
       if (curDue <= 0) {
         throw new Error('এই চালানে কোনো বকেয়া বাকি নেই, এটি ইতোমধ্যে সম্পূর্ণ পরিশোধিত');
       }
 
-      const payAmt = Math.min(amount, curDue);
-      const newPaid = Math.round((curPaid + payAmt) * 100) / 100;
+      const payAmt = Math.min(cleanAmount, curDue);
+      const newPaid = Math.max(0, Math.round((curPaid + payAmt) * 100) / 100);
       const newDue = Math.max(0, Math.round((curDue - payAmt) * 100) / 100);
       const newStatus: 'paid' | 'partial' = newDue <= 0 ? 'paid' : 'partial';
       const now = new Date().toISOString();
@@ -2776,27 +2956,28 @@ export async function settleInvoiceDue(
         paidAmount: newPaid,
         dueAmount: newDue,
         status: newStatus,
+        updatedAt: now,
       });
 
       const paymentRef = doc(collection(db, PAYMENTS_COLLECTION));
       const paymentRecord: Payment = {
         id: paymentRef.id,
-        customerId: invData.customerId || '',
-        customerName: invData.customerName || invData.vanName || '',
-        customerShop: invData.customerShop || invData.vanName || '',
+        customerId: (invData.customerId || '').trim().slice(0, 128),
+        customerName: (invData.customerName || invData.vanName || '').trim().slice(0, 100),
+        customerShop: (invData.customerShop || invData.vanName || '').trim().slice(0, 120),
         invoiceId: invData.id,
         amount: payAmt,
         paymentMethod,
-        note: note || `চালান #${invData.invoiceNumber} এর বাকি পরিশোধ`,
-        collectedBy,
+        note: (note || `চালান #${invData.invoiceNumber} এর বাকি পরিশোধ`).trim().slice(0, 300),
+        collectedBy: (collectedBy || 'ম্যানেজার').trim().slice(0, 128),
         createdAt: now,
       };
       transaction.set(paymentRef, paymentRecord);
 
       if (custRef && custSnap && custSnap.exists()) {
         const cust = custSnap.data() as Customer;
-        const cDue = Math.max(0, Math.round(((cust.dueBalance || 0) - payAmt) * 100) / 100);
-        const cPaid = Math.round(((cust.totalPaid || 0) + payAmt) * 100) / 100;
+        const cDue = Math.max(0, Math.round(((Number(cust.dueBalance) || 0) - payAmt) * 100) / 100);
+        const cPaid = Math.max(0, Math.round(((Number(cust.totalPaid) || 0) + payAmt) * 100) / 100);
         transaction.update(custRef, {
           dueBalance: cDue,
           totalPaid: cPaid,
@@ -2812,7 +2993,15 @@ export async function settleInvoiceDue(
       };
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION);
+    if (isLocalValidationError(err)) {
+      throw err;
+    }
+    const diag = await buildPermissionDiag(err, {
+      op: 'settleInvoiceDue',
+      collection: INVOICES_COLLECTION,
+      ids: { invoices: [invoiceId] },
+    });
+    handleFirestoreError(err, OperationType.WRITE, INVOICES_COLLECTION, diag);
   }
 }
 

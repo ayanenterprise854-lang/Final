@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { Product, Customer, Invoice, DiscountType } from '../types';
 import { createInvoice } from '../services/invoiceService';
-import { formatBDT, formatCartons, toBengaliNumber } from '../utils/bengaliUtils';
+import { formatBDT, formatCartons, toBengaliNumber, formatAppError } from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
 interface CreateInvoiceModalProps {
@@ -394,7 +394,7 @@ export const CreateInvoiceModal: React.FC<CreateInvoiceModalProps> = ({
     } catch (err: any) {
       console.error('Invoice persistence error:', err);
       setErrorMessage(
-        err.message || 'ক্লাউড ডাটাবেজে চালান সংরক্ষণ করা যায়নি। আপনার ইনপুট অক্ষত আছে, পুনরায় চেষ্টা করুন।'
+        formatAppError(err, 'ক্লাউড ডাটাবেজে চালান সংরক্ষণ করা যায়নি। আপনার ইনপুট অক্ষত আছে, পুনরায় চেষ্টা করুন।')
       );
     } finally {
       setIsSubmitting(false);

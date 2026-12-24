@@ -11,6 +11,8 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { Customer, Payment, CustomerDueRecord } from '../types';
+import { clampStr, nonNegRound2, isLocalValidationError } from '../utils/bengaliUtils';
+import { buildPermissionDiag, ALLOWED_KEYS, WriteDiagPayload } from '../utils/firestoreDiag';
 import {
   DEMO_MODE,
   readDemoCollection,
@@ -80,14 +82,17 @@ export async function addCustomer(
   try {
     const customerRef = doc(collection(db, CUSTOMERS_COLLECTION));
     const now = new Date().toISOString();
+    const initialDue = nonNegRound2(data.initialDue);
+    const resolvedShop = clampStr(data.shopName, 120) || 'সাধারণ দোকান';
+    const resolvedName = clampStr(data.name, 100) || clampStr(resolvedShop, 100) || 'দোকানদার';
     const newCustomer: Customer = {
       id: customerRef.id,
-      name: (data.name || '').trim() || (data.shopName || '').trim() || 'দোকানদার',
-      shopName: (data.shopName || '').trim() || 'সাধারণ দোকান',
-      phone: (data.phone || '').trim(),
-      address: (data.address || '').trim(),
-      dueBalance: Number(data.initialDue) || 0,
-      totalBilled: Number(data.initialDue) || 0,
+      name: resolvedName,
+      shopName: resolvedShop,
+      phone: clampStr(data.phone, 30),
+      address: clampStr(data.address, 200),
+      dueBalance: initialDue,
+      totalBilled: initialDue,
       totalPaid: 0,
       createdAt: now,
       updatedAt: now,
@@ -95,6 +100,7 @@ export async function addCustomer(
     await setDoc(customerRef, newCustomer);
     return newCustomer;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, CUSTOMERS_COLLECTION);
   }
 }
@@ -117,11 +123,19 @@ export async function updateCustomer(
   }
   try {
     const customerRef = doc(db, CUSTOMERS_COLLECTION, customerId);
-    await updateDoc(customerRef, {
-      ...updates,
+    const sanitized: Record<string, unknown> = {
       updatedAt: new Date().toISOString(),
-    });
+    };
+    if (updates.name !== undefined) sanitized.name = clampStr(updates.name, 100) || 'দোকানদার';
+    if (updates.shopName !== undefined) sanitized.shopName = clampStr(updates.shopName, 120) || 'সাধারণ দোকান';
+    if (updates.phone !== undefined) sanitized.phone = clampStr(updates.phone, 30);
+    if (updates.address !== undefined) sanitized.address = clampStr(updates.address, 200);
+    if (updates.dueBalance !== undefined) sanitized.dueBalance = nonNegRound2(updates.dueBalance);
+    if (updates.totalBilled !== undefined) sanitized.totalBilled = nonNegRound2(updates.totalBilled);
+    if (updates.totalPaid !== undefined) sanitized.totalPaid = nonNegRound2(updates.totalPaid);
+    await updateDoc(customerRef, sanitized);
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.UPDATE, `${CUSTOMERS_COLLECTION}/${customerId}`);
   }
 }
@@ -148,6 +162,8 @@ export async function deleteCustomer(customerId: string): Promise<void> {
 /**
  * Record cash collection / payment from customer and atomically adjust outstanding due
  */
+const VALID_PAYMENT_METHODS = ['cash', 'bkash', 'nagad', 'bank'] as const;
+
 export async function recordPayment(
   customerId: string,
   amount: number,
@@ -156,14 +172,32 @@ export async function recordPayment(
   collectedBy: string,
   invoiceId?: string
 ): Promise<Payment> {
+  const cleanAmount = Math.round((Number(amount) || 0) * 100) / 100;
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+    throw new Error('সঠিক আদায়কৃত টাকার পরিমাণ লিখুন (০ এর বেশি হতে হবে)।');
+  }
+  const cleanMethod: 'cash' | 'bkash' | 'nagad' | 'bank' = VALID_PAYMENT_METHODS.includes(
+    paymentMethod
+  )
+    ? paymentMethod
+    : 'cash';
+  const cleanInvoiceId = clampStr(invoiceId || '', 128);
+  const cleanNote = clampStr(note || '', 300);
+
   if (DEMO_MODE) {
     return mutateDemoDb((dbData) => {
       const custIdx = dbData.customers.findIndex((c) => c.id === customerId);
       if (custIdx === -1) throw new Error('দোকানদার / কাস্টমার পাওয়া যায়নি');
       const customer = dbData.customers[custIdx];
       const now = new Date().toISOString();
-      const newDue = Math.max(0, Math.round(((customer.dueBalance || 0) - amount) * 100) / 100);
-      const newPaid = Math.round(((customer.totalPaid || 0) + amount) * 100) / 100;
+      const newDue = Math.max(
+        0,
+        Math.round(((Number(customer.dueBalance) || 0) - cleanAmount) * 100) / 100
+      );
+      const newPaid = Math.max(
+        0,
+        Math.round(((Number(customer.totalPaid) || 0) + cleanAmount) * 100) / 100
+      );
       dbData.customers[custIdx] = {
         ...customer,
         dueBalance: newDue,
@@ -171,11 +205,14 @@ export async function recordPayment(
         updatedAt: now,
       };
 
-      if (invoiceId) {
-        const invIdx = dbData.invoices.findIndex((inv) => inv.id === invoiceId);
+      if (cleanInvoiceId) {
+        const invIdx = dbData.invoices.findIndex((inv) => inv.id === cleanInvoiceId);
         if (invIdx !== -1) {
           const invData = dbData.invoices[invIdx] as any;
-          const curInvPaid = Number(invData.paidAmount) || 0;
+          if (invData.isDraft || invData.status === 'draft') {
+            throw new Error('খসড়া চালানে বাকি পরিশোধ করা যাবে না। আগে চালানটি কনফার্ম করুন।');
+          }
+          const curInvPaid = Math.max(0, Number(invData.paidAmount) || 0);
           const totalInvBill = Number(
             invData.netAfterReturns !== undefined
               ? invData.netAfterReturns
@@ -185,10 +222,10 @@ export async function recordPayment(
           );
           const curInvDue =
             invData.dueAmount !== undefined
-              ? Number(invData.dueAmount)
+              ? Math.max(0, Number(invData.dueAmount) || 0)
               : Math.max(0, totalInvBill - curInvPaid);
-          const updatedPaid = Math.round((curInvPaid + amount) * 100) / 100;
-          const updatedDue = Math.max(0, Math.round((curInvDue - amount) * 100) / 100);
+          const updatedPaid = Math.max(0, Math.round((curInvPaid + cleanAmount) * 100) / 100);
+          const updatedDue = Math.max(0, Math.round((curInvDue - cleanAmount) * 100) / 100);
           const updatedStatus = updatedDue <= 0 ? 'paid' : 'partial';
           dbData.invoices[invIdx] = {
             ...invData,
@@ -202,20 +239,25 @@ export async function recordPayment(
 
       const paymentData: Payment = {
         id: generateDemoId('pay'),
-        customerId,
-        customerName: customer.name || '',
-        customerShop: customer.shopName || '',
-        invoiceId: invoiceId || '',
-        amount: Number(amount) || 0,
-        paymentMethod: paymentMethod || 'cash',
-        note: note || '',
-        collectedBy: collectedBy || 'ডেমো ইউজার',
+        customerId: clampStr(customerId, 128),
+        customerName: clampStr(customer.name || '', 100),
+        customerShop: clampStr(customer.shopName || '', 120),
+        invoiceId: cleanInvoiceId,
+        amount: cleanAmount,
+        paymentMethod: cleanMethod,
+        note: cleanNote,
+        collectedBy: clampStr(collectedBy || 'ডেমো ইউজার', 128),
         createdAt: now,
       };
       dbData.payments.unshift(paymentData);
       return paymentData;
     });
   }
+  let diagPayload: WriteDiagPayload = {
+    op: 'recordPayment',
+    collection: PAYMENTS_COLLECTION,
+    ids: { customers: [customerId], invoices: cleanInvoiceId ? [cleanInvoiceId] : [] },
+  };
   try {
     return await runTransaction(db, async (transaction) => {
       // 1. ALL READS FIRST
@@ -226,26 +268,30 @@ export async function recordPayment(
         throw new Error('দোকানদার / কাস্টমার পাওয়া যায়নি');
       }
 
-      const invRef = invoiceId ? doc(db, 'invoices', invoiceId) : null;
+      const invRef = cleanInvoiceId ? doc(db, 'invoices', cleanInvoiceId) : null;
       const invSnap = invRef ? await transaction.get(invRef) : null;
 
       // 2. COMPUTE & ALL WRITES AFTER ALL READS
       const customer = customerSnap.data() as Customer;
-      const currentDue = customer.dueBalance || 0;
-      const currentPaid = customer.totalPaid || 0;
+      const currentDue = Number(customer.dueBalance) || 0;
+      const currentPaid = Number(customer.totalPaid) || 0;
 
-      const newDue = Math.max(0, Math.round((currentDue - amount) * 100) / 100);
-      const newPaid = Math.round((currentPaid + amount) * 100) / 100;
+      const newDue = Math.max(0, Math.round((currentDue - cleanAmount) * 100) / 100);
+      const newPaid = Math.max(0, Math.round((currentPaid + cleanAmount) * 100) / 100);
+      const now = new Date().toISOString();
 
       transaction.update(customerRef, {
         dueBalance: newDue,
         totalPaid: newPaid,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       });
 
       if (invRef && invSnap && invSnap.exists()) {
         const invData = invSnap.data() as any;
-        const curInvPaid = Number(invData.paidAmount) || 0;
+        if (invData.isDraft || invData.status === 'draft') {
+          throw new Error('খসড়া চালানে বাকি পরিশোধ করা যাবে না। আগে চালানটি কনফার্ম করুন।');
+        }
+        const curInvPaid = Math.max(0, Number(invData.paidAmount) || 0);
         const totalInvBill = Number(
           invData.netAfterReturns !== undefined
             ? invData.netAfterReturns
@@ -255,39 +301,56 @@ export async function recordPayment(
         );
         const curInvDue =
           invData.dueAmount !== undefined
-            ? Number(invData.dueAmount)
+            ? Math.max(0, Number(invData.dueAmount) || 0)
             : Math.max(0, totalInvBill - curInvPaid);
-        const updatedPaid = Math.round((curInvPaid + amount) * 100) / 100;
-        const updatedDue = Math.max(0, Math.round((curInvDue - amount) * 100) / 100);
+        const updatedPaid = Math.max(0, Math.round((curInvPaid + cleanAmount) * 100) / 100);
+        const updatedDue = Math.max(0, Math.round((curInvDue - cleanAmount) * 100) / 100);
         const updatedStatus = updatedDue <= 0 ? 'paid' : 'partial';
 
         transaction.update(invRef, {
           paidAmount: updatedPaid,
           dueAmount: updatedDue,
           status: updatedStatus,
-          updatedAt: new Date().toISOString(),
+          updatedAt: now,
         });
       }
 
       const paymentRef = doc(collection(db, PAYMENTS_COLLECTION));
       const paymentData: Payment = {
         id: paymentRef.id,
-        customerId,
-        customerName: customer.name || '',
-        customerShop: customer.shopName || '',
-        invoiceId: invoiceId || '',
-        amount: Number(amount) || 0,
-        paymentMethod: paymentMethod || 'cash',
-        note: note || '',
-        collectedBy: collectedBy || 'ম্যানেজার',
-        createdAt: new Date().toISOString(),
+        customerId: clampStr(customerId, 128),
+        customerName: clampStr(customer.name || '', 100),
+        customerShop: clampStr(customer.shopName || '', 120),
+        invoiceId: cleanInvoiceId,
+        amount: cleanAmount,
+        paymentMethod: cleanMethod,
+        note: cleanNote,
+        collectedBy: clampStr(collectedBy || 'ম্যানেজার', 128),
+        createdAt: now,
       };
       transaction.set(paymentRef, paymentData);
+
+      diagPayload = {
+        op: 'recordPayment',
+        collection: PAYMENTS_COLLECTION,
+        ids: { customers: [customerId], invoices: cleanInvoiceId ? [cleanInvoiceId] : [], payments: [paymentRef.id] },
+        docs: [
+          { label: 'payment', data: paymentData as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.payment },
+          { label: 'customer', data: customer as unknown as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.customer },
+          ...(invSnap && invSnap.exists()
+            ? [{ label: 'invoice', data: invSnap.data() as Record<string, unknown>, allowedKeys: ALLOWED_KEYS.invoice }]
+            : []),
+        ],
+      };
 
       return paymentData;
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, PAYMENTS_COLLECTION);
+    if (isLocalValidationError(err)) {
+      throw err;
+    }
+    const diag = await buildPermissionDiag(err, diagPayload);
+    handleFirestoreError(err, OperationType.WRITE, PAYMENTS_COLLECTION, diag);
   }
 }
 
@@ -436,6 +499,10 @@ export async function recordCustomerDue(
     });
   }
   try {
+    const cleanAmount = nonNegRound2(amount);
+    if (cleanAmount <= 0) {
+      throw new Error('সঠিক বাকি টাকার পরিমাণ লিখুন (০ এর বেশি হতে হবে)।');
+    }
     return await runTransaction(db, async (transaction) => {
       const customerRef = doc(db, CUSTOMERS_COLLECTION, customerId);
       const customerSnap = await transaction.get(customerRef);
@@ -445,39 +512,41 @@ export async function recordCustomerDue(
       }
 
       const customer = customerSnap.data() as Customer;
-      const currentDue = customer.dueBalance || 0;
-      const currentBilled = customer.totalBilled || 0;
+      const currentDue = nonNegRound2(customer.dueBalance);
+      const currentBilled = nonNegRound2(customer.totalBilled);
 
-      const newDue = Math.round((currentDue + amount) * 100) / 100;
-      const newBilled = Math.round((currentBilled + amount) * 100) / 100;
+      const newDue = Math.round((currentDue + cleanAmount) * 100) / 100;
+      const newBilled = Math.round((currentBilled + cleanAmount) * 100) / 100;
+      const now = new Date().toISOString();
 
       // Update customer balance
       transaction.update(customerRef, {
         dueBalance: newDue,
         totalBilled: newBilled,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       });
 
       // Write customer due record
       const dueRef = doc(collection(db, CUSTOMER_DUES_COLLECTION));
       const dueData: CustomerDueRecord = {
         id: dueRef.id,
-        customerId,
-        customerName: customer.name || customer.shopName || 'দোকানদার',
-        customerShop: customer.shopName || 'সাধারণ দোকান',
-        invoiceId: invoiceId || '',
-        invoiceNumber: invoiceNumber || '',
-        amount: Math.round(Number(amount) * 100) / 100,
-        dueDate,
-        note: note || '',
-        recordedBy,
-        createdAt: new Date().toISOString(),
+        customerId: clampStr(customerId, 128),
+        customerName: clampStr(customer.name || customer.shopName || 'দোকানদার', 100),
+        customerShop: clampStr(customer.shopName || 'সাধারণ দোকান', 120),
+        invoiceId: clampStr(invoiceId || '', 128),
+        invoiceNumber: clampStr(invoiceNumber || '', 50),
+        amount: cleanAmount,
+        dueDate: clampStr(dueDate, 30) || now.slice(0, 10),
+        note: clampStr(note || '', 300),
+        recordedBy: clampStr(recordedBy || 'ম্যানেজার', 128),
+        createdAt: now,
       };
       transaction.set(dueRef, dueData);
 
       return dueData;
     });
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.WRITE, CUSTOMER_DUES_COLLECTION);
   }
 }

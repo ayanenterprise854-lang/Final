@@ -10,6 +10,7 @@ import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase/config';
 import { RoleAssignment, UserProfile, UserRole } from '../types';
 import { isDemoModeActive, setDemoModeActive } from '../demo/demoStore';
+import { setCurrentAuthRoleForErrors } from '../utils/bengaliUtils';
 
 export const ROOT_OWNER_EMAIL = 'ayanenterprise854@gmail.com';
 
@@ -58,6 +59,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [loading, setLoading] = useState<boolean>(() => !isDemoModeActive());
   const [authError, setAuthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCurrentAuthRoleForErrors(isDemoMode ? 'admin' : activeRole);
+  }, [isDemoMode, activeRole]);
 
   useEffect(() => {
     let unsubRoleAssignment: (() => void) | null = null;

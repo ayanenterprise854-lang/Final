@@ -102,13 +102,13 @@ export function formatShortDate(dateInput: string | Date | null | undefined): st
 
 export const ROLE_LABELS: Record<string, { label: string; shortLabel: string; badgeClass: string }> = {
   admin: {
-    label: 'অ্যাডমিন (শুধু দর্শন)',
-    shortLabel: 'অ্যাডমিন (View Only)',
+    label: 'অ্যাডমিন (দেখা, অনুমোদন ও ডিলিট)',
+    shortLabel: 'অ্যাডমিন (Admin)',
     badgeClass: 'bg-sky-500/20 text-sky-200 border-sky-400/40',
   },
   manager: {
-    label: 'ম্যানেজার (সম্পূর্ণ নিয়ন্ত্রণ)',
-    shortLabel: 'ম্যানেজার (Full)',
+    label: 'ম্যানেজার (দৈনিক এন্ট্রি ও পরিচালনা)',
+    shortLabel: 'ম্যানেজার (Manager)',
     badgeClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40',
   },
   delivery_staff: {
@@ -236,3 +236,140 @@ export function getDateRangeList(startDate: string, endDate: string): string[] {
   return result;
 }
 
+/**
+ * Safely trims and clamps a string to satisfy Firestore security rule maxLength limits.
+ */
+export function clampStr(val: unknown, maxLen: number): string {
+  if (val === null || val === undefined) return '';
+  return String(val).trim().slice(0, maxLen);
+}
+
+/**
+ * Safely converts an unknown value to a finite non-negative number rounded to 2 decimals.
+ */
+export function nonNegRound2(val: unknown): number {
+  const n = typeof val === 'number' ? val : parseFloat(String(val ?? ''));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Returns true when an error is a plain application validation Error (not a Firebase SDK error with a code).
+ */
+export function isLocalValidationError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if ('code' in err && Boolean((err as { code?: unknown }).code)) return false;
+  const msg = err.message || '';
+  if (msg.includes('Missing or insufficient permissions') || msg.includes('Quota exceeded')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Recursively removes undefined object keys so Firestore never rejects payloads for unsupported undefined values.
+ */
+export function stripUndefined<T>(obj: T): T {
+  if (Array.isArray(obj)) {
+    return obj.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (obj !== null && typeof obj === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+      if (value !== undefined) {
+        out[key] = stripUndefined(value);
+      }
+    }
+    return out as T;
+  }
+  return obj;
+}
+
+const PATH_LABELS_BN: Record<string, string> = {
+  invoices: 'চালান',
+  invoice_returns: 'পণ্য ফেরত',
+  products: 'পণ্য ও স্টক',
+  stock_receipts: 'স্টক-ইন চালান',
+  customers: 'দোকানদার তালিকা',
+  customer_dues: 'বাকির খাতা',
+  payments: 'ক্যাশ আদায় / পেমেন্ট',
+  expenses: 'খরচ',
+  damages: 'ড্যামেজ',
+  commissions: 'কমিশন',
+  rgb_records: 'RGB বোতল হিসাব',
+  role_assignments: 'ইউজার রোল সেটআপ',
+};
+
+let currentAuthRoleForErrors: string | null = null;
+export function setCurrentAuthRoleForErrors(role: string | null) {
+  currentAuthRoleForErrors = role;
+}
+
+/**
+ * Converts raw Firestore/JSON/network errors into clear, actionable Bengali messages.
+ */
+export function formatAppError(err: unknown, fallback = 'কাজটি সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।'): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw) return fallback;
+
+  let parsedError = raw;
+  let parsedPath = '';
+  let parsedEmail = '';
+  let parsedDiag = '';
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.error === 'string') parsedError = parsed.error;
+      if (typeof parsed?.path === 'string') parsedPath = parsed.path;
+      if (typeof parsed?.authInfo?.email === 'string') parsedEmail = parsed.authInfo.email;
+      if (typeof parsed?.diagDetail === 'string') parsedDiag = parsed.diagDetail;
+    } catch {
+      // keep raw
+    }
+  }
+
+  const basePath = parsedPath.split('/')[0] || '';
+  const pathLabel = PATH_LABELS_BN[basePath] || basePath;
+
+  if (
+    parsedError.includes('Missing or insufficient permissions') ||
+    parsedError.includes('permission-denied')
+  ) {
+    const emailPart = parsedEmail ? ` (${parsedEmail})` : '';
+    const targetPart = pathLabel ? ` "${pathLabel}"` : '';
+    const diagPart = parsedDiag ? ` [তথ্য: ${parsedDiag}]` : '';
+
+    if (currentAuthRoleForErrors === 'manager') {
+      return `ডাটাবেজ নিয়মে আটকে গেছে: আপনার অ্যাকাউন্ট${emailPart} "ম্যানেজার" হিসেবে অনুমোদিত আছে, কিন্তু${targetPart} সংরক্ষণে সমস্যা হয়েছে।${diagPart}`;
+    }
+
+    if (currentAuthRoleForErrors === 'admin') {
+      return `অনুমতি ত্রুটি: আপনার বর্তমান অ্যাকাউন্ট${emailPart} "অ্যাডমিন" রোলে লগইন করা আছে। দৈনিক এন্ট্রি (চালান, বাকি আদায়, খরচ, ড্যামেজ, পণ্য যোগ) কেবল "ম্যানেজার" রোলযুক্ত জিমেইল অ্যাকাউন্ট দিয়ে করা যায়।${diagPart}`;
+    }
+
+    if (currentAuthRoleForErrors === 'delivery_staff') {
+      return `অনুমতি ত্রুটি: আপনার বর্তমান অ্যাকাউন্ট${emailPart} "ডেলিভারি ম্যান" রোলে আছে। আপনি কেবল RGB বোতল এন্ট্রি করতে পারবেন।${diagPart}`;
+    }
+
+    return `অনুমতি ত্রুটি: আপনার বর্তমান অ্যাকাউন্ট${emailPart} দিয়ে${targetPart} সংরক্ষণ/পরিবর্তন করার অনুমতি নেই অথবা কোনো পুরনো রেকর্ডের তথ্য মিলছে না। মূল অ্যাডমিনকে "৩ ইউজার সেটআপ" থেকে রোল যাচাই করতে বলুন।${diagPart}`;
+  }
+
+  if (parsedError.includes('Quota exceeded')) {
+    return 'ডাটাবেজের আজকের ফ্রি ব্যবহারের সীমা শেষ হয়েছে। আগামীকাল (যুক্তরাষ্ট্র প্যাসিফিক সময় রাত ১২টার পর) আবার স্বাভাবিক হবে।';
+  }
+
+  if (
+    parsedError.includes('client is offline') ||
+    parsedError.includes('network') ||
+    parsedError.includes('Failed to fetch')
+  ) {
+    return 'ইন্টারনেট সংযোগ বিচ্ছিন্ন রয়েছে। সংযোগ ঠিক করে আবার চেষ্টা করুন।';
+  }
+
+  if (parsedError.includes('unavailable') || parsedError.includes('DEADLINE_EXCEEDED')) {
+    return 'সার্ভারের সাথে সংযোগ স্থাপন করা যাচ্ছে না। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+  }
+
+  return parsedError || fallback;
+}

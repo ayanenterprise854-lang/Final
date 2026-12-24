@@ -12,7 +12,13 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { Product, StockReceipt, StockReceiptItem } from '../types';
-import { generateNextProductCode } from '../utils/bengaliUtils';
+import {
+  generateNextProductCode,
+  clampStr,
+  nonNegRound2,
+  isLocalValidationError,
+  stripUndefined,
+} from '../utils/bengaliUtils';
 import {
   DEMO_MODE,
   readDemoCollection,
@@ -77,22 +83,35 @@ export async function addProduct(
   try {
     const productRef = doc(collection(db, PRODUCTS_COLLECTION));
     const now = new Date().toISOString();
-    let resolvedCode = (productData.productCode || '').trim().toUpperCase();
+    const resolvedCodeRaw = clampStr(productData.productCode || '', 40).toUpperCase();
+    let resolvedCode = resolvedCodeRaw;
     if (!resolvedCode) {
       const existingSnap = await getDocs(collection(db, PRODUCTS_COLLECTION));
       const existingProducts = existingSnap.docs.map((d) => d.data() as Product);
-      resolvedCode = generateNextProductCode(existingProducts);
+      resolvedCode = clampStr(generateNextProductCode(existingProducts), 40).toUpperCase();
     }
-    const newProduct: Product = {
+    const newProduct: Product = stripUndefined({
       ...productData,
       productCode: resolvedCode,
+      productCodeEdited: Boolean(productData.productCodeEdited),
+      name: clampStr(productData.name, 100) || 'পণ্য',
+      brand: clampStr(productData.brand, 80) || 'সাধারণ ব্র্যান্ড',
+      sizeVariant: clampStr(productData.sizeVariant, 50) || '৫০০ মিলি পেট',
+      bottlesPerCarton: Math.max(0, Math.round(Number(productData.bottlesPerCarton) || 0)),
+      costPrice: nonNegRound2(productData.costPrice),
+      salePrice: nonNegRound2(productData.salePrice),
+      stockCartons: Number.isFinite(Number(productData.stockCartons))
+        ? Math.round(Number(productData.stockCartons) * 100) / 100
+        : 0,
+      minAlertStock: nonNegRound2(productData.minAlertStock),
       id: productRef.id,
       createdAt: now,
       updatedAt: now,
-    };
+    });
     await setDoc(productRef, newProduct);
     return newProduct;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, PRODUCTS_COLLECTION);
   }
 }
@@ -169,11 +188,43 @@ export async function updateProduct(
   }
   try {
     const productRef = doc(db, PRODUCTS_COLLECTION, productId);
-    await updateDoc(productRef, {
-      ...updates,
+    const sanitizedUpdates: Record<string, unknown> = {
       updatedAt: new Date().toISOString(),
-    });
+    };
+    if (updates.productCode !== undefined) {
+      sanitizedUpdates.productCode = clampStr(updates.productCode, 40).toUpperCase();
+    }
+    if (updates.productCodeEdited !== undefined) {
+      sanitizedUpdates.productCodeEdited = Boolean(updates.productCodeEdited);
+    }
+    if (updates.name !== undefined) {
+      sanitizedUpdates.name = clampStr(updates.name, 100) || 'পণ্য';
+    }
+    if (updates.brand !== undefined) {
+      sanitizedUpdates.brand = clampStr(updates.brand, 80) || 'সাধারণ ব্র্যান্ড';
+    }
+    if (updates.sizeVariant !== undefined) {
+      sanitizedUpdates.sizeVariant = clampStr(updates.sizeVariant, 50) || '৫০০ মিলি পেট';
+    }
+    if (updates.bottlesPerCarton !== undefined) {
+      sanitizedUpdates.bottlesPerCarton = Math.max(0, Math.round(Number(updates.bottlesPerCarton) || 0));
+    }
+    if (updates.costPrice !== undefined) {
+      sanitizedUpdates.costPrice = nonNegRound2(updates.costPrice);
+    }
+    if (updates.salePrice !== undefined) {
+      sanitizedUpdates.salePrice = nonNegRound2(updates.salePrice);
+    }
+    if (updates.stockCartons !== undefined) {
+      const n = Number(updates.stockCartons);
+      sanitizedUpdates.stockCartons = Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+    }
+    if (updates.minAlertStock !== undefined) {
+      sanitizedUpdates.minAlertStock = nonNegRound2(updates.minAlertStock);
+    }
+    await updateDoc(productRef, sanitizedUpdates);
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.UPDATE, `${PRODUCTS_COLLECTION}/${productId}`);
   }
 }
@@ -228,27 +279,46 @@ export async function recordStockReceipt(
     });
   }
   try {
+    if (!items || items.length === 0) {
+      throw new Error('চালানে অন্তত একটি পণ্য যোগ করুন।');
+    }
+    if (items.length > 100) {
+      throw new Error('একটি চালানে সর্বোচ্চ ১০০ টি পণ্য লাইন যোগ করা যাবে।');
+    }
+    const cleanItems: StockReceiptItem[] = items.map((it) => {
+      const cartonQty = nonNegRound2(it.cartonQty);
+      const unitCost = nonNegRound2(it.unitCost);
+      const itemTotal = nonNegRound2(it.totalCost !== undefined ? it.totalCost : cartonQty * unitCost);
+      return {
+        productId: clampStr(it.productId, 128),
+        productName: clampStr(it.productName, 100),
+        cartonQty,
+        unitCost,
+        totalCost: itemTotal,
+      };
+    });
     const receiptRef = doc(collection(db, RECEIPTS_COLLECTION));
-    const totalCost = Math.round(
-      items.reduce((sum, item) => sum + (Number(item.totalCost) || 0), 0) * 100
-    ) / 100;
+    const totalCost = nonNegRound2(
+      cleanItems.reduce((sum, item) => sum + item.totalCost, 0)
+    );
 
-    const receiptData: StockReceipt = {
+    const receiptData: StockReceipt = stripUndefined({
       id: receiptRef.id,
-      supplierName: (supplierName || '').trim() || 'কোম্পানি সরবরাহকারী',
-      invoiceRef: (invoiceRef || '').trim() || 'INW-' + Date.now().toString().slice(-6),
-      receiptDate,
-      items,
+      supplierName: clampStr(supplierName, 100) || 'কোম্পানি সরবরাহকারী',
+      invoiceRef: clampStr(invoiceRef, 80) || 'INW-' + Date.now().toString().slice(-6),
+      receiptDate: clampStr(receiptDate, 30) || new Date().toISOString().slice(0, 10),
+      items: cleanItems,
       totalCost,
-      note: (note || '').trim(),
+      note: clampStr(note, 300),
       status: 'pending',
-      createdBy: userName || 'ম্যানেজার',
-      createdByEmail: userEmail || '',
+      createdBy: clampStr(userName, 128) || 'ম্যানেজার',
+      createdByEmail: clampStr(userEmail, 128),
       createdAt: new Date().toISOString(),
-    };
+    });
     await setDoc(receiptRef, receiptData);
     return receiptData;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, RECEIPTS_COLLECTION);
   }
 }
@@ -379,11 +449,12 @@ export async function approveStockReceipt(
 
       transaction.update(receiptRef, {
         status: 'approved',
-        approvedBy: adminName || 'অ্যাডমিন',
+        approvedBy: clampStr(adminName, 128) || 'অ্যাডমিন',
         approvedAt: now,
       });
     });
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.WRITE, `${RECEIPTS_COLLECTION}/${receiptId}`);
   }
 }
@@ -424,12 +495,13 @@ export async function rejectStockReceipt(
 
       transaction.update(receiptRef, {
         status: 'rejected',
-        approvedBy: adminName || 'অ্যাডমিন',
+        approvedBy: clampStr(adminName, 128) || 'অ্যাডমিন',
         approvedAt: new Date().toISOString(),
-        rejectionReason: (reason || '').trim(),
+        rejectionReason: clampStr(reason, 300),
       });
     });
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.UPDATE, `${RECEIPTS_COLLECTION}/${receiptId}`);
   }
 }

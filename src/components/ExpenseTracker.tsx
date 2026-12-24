@@ -2,7 +2,13 @@ import React, { useState } from 'react';
 import { TrendingDown, Plus, Trash2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { Expense, ExpenseCategory, Invoice } from '../types';
 import { addExpense, deleteExpense } from '../services/reportService';
-import { formatBDT, formatBengaliDate, EXPENSE_CATEGORIES, getLocalISODate } from '../utils/bengaliUtils';
+import {
+  formatBDT,
+  formatBengaliDate,
+  EXPENSE_CATEGORIES,
+  getLocalISODate,
+  formatAppError,
+} from '../utils/bengaliUtils';
 import { useAuth } from '../context/AuthContext';
 
 interface ExpenseTrackerProps {
@@ -68,7 +74,7 @@ export const ExpenseTracker: React.FC<ExpenseTrackerProps> = ({
       onRefresh();
       setFeedbackBanner({ type: 'success', message: 'পরিচালন খরচ সফলভাবে সংরক্ষিত হয়েছে।' });
     } catch (err: any) {
-      setModalError(err.message || 'খরচ সংরক্ষণে ত্রুটি হয়েছে');
+      setModalError(formatAppError(err, 'খরচ সংরক্ষণে ত্রুটি হয়েছে'));
     } finally {
       setIsSubmitting(false);
     }
@@ -83,7 +89,7 @@ export const ExpenseTracker: React.FC<ExpenseTrackerProps> = ({
       setFeedbackBanner({ type: 'success', message: 'খরচটি সফলভাবে মুছে ফেলা হয়েছে।' });
     } catch (err: any) {
       setConfirmDeleteId(null);
-      setFeedbackBanner({ type: 'error', message: 'খরচ মুছতে ত্রুটি: ' + err.message });
+      setFeedbackBanner({ type: 'error', message: formatAppError(err, 'খরচ মুছতে ত্রুটি হয়েছে') });
     }
   };
 

@@ -15,6 +15,7 @@ import {
   mutateDemoDb,
   generateDemoId,
 } from '../demo/demoStore';
+import { clampStr, nonNegRound2, isLocalValidationError, stripUndefined } from '../utils/bengaliUtils';
 
 const RGB_COLLECTION = 'rgb_records';
 
@@ -74,30 +75,38 @@ export async function recordRGBTransaction(data: {
     });
   }
   try {
+    const cleanCases = nonNegRound2(data.cases);
+    if (cleanCases <= 0) {
+      throw new Error('সঠিক কেস সংখ্যা লিখুন (০ এর বেশি হতে হবে)।');
+    }
+    const cleanAction: 'give' | 'return' = data.action === 'return' ? 'return' : 'give';
     const docRef = doc(collection(db, RGB_COLLECTION));
-    const record: RGBRecord = {
+    const now = new Date().toISOString();
+    const resolvedShop = clampStr(data.customerShop, 120) || 'সাধারণ দোকান';
+    const record: RGBRecord = stripUndefined({
       id: docRef.id,
-      customerId: data.customerId || '',
-      customerShop: data.customerShop || '',
-      customerName: data.customerName || data.customerShop || '',
-      customerPhone: data.customerPhone || '',
+      customerId: clampStr(data.customerId, 128),
+      customerShop: resolvedShop,
+      customerName: clampStr(data.customerName || resolvedShop, 100),
+      customerPhone: clampStr(data.customerPhone, 30),
       isCustomCustomer: !!data.isCustomCustomer,
-      action: data.action,
-      bottleType: data.bottleType || COMMON_RGB_BOTTLE_TYPES[0],
-      cases: Number(data.cases) || 0,
-      looseBottles: Number(data.looseBottles) || 0,
-      depositAmount: Math.round((Number(data.depositAmount) || 0) * 100) / 100,
-      depositRefund: Math.round((Number(data.depositRefund) || 0) * 100) / 100,
-      date: data.date,
-      invoiceId: data.invoiceId || '',
-      invoiceNumber: data.invoiceNumber || '',
-      note: data.note || '',
-      recordedBy: data.recordedBy || 'ক্যাশিয়ার',
-      createdAt: new Date().toISOString(),
-    };
+      action: cleanAction,
+      bottleType: clampStr(data.bottleType, 120) || COMMON_RGB_BOTTLE_TYPES[0],
+      cases: cleanCases,
+      looseBottles: nonNegRound2(data.looseBottles),
+      depositAmount: nonNegRound2(data.depositAmount),
+      depositRefund: nonNegRound2(data.depositRefund),
+      date: clampStr(data.date, 30) || now.slice(0, 10),
+      invoiceId: clampStr(data.invoiceId, 128),
+      invoiceNumber: clampStr(data.invoiceNumber, 50),
+      note: clampStr(data.note, 300),
+      recordedBy: clampStr(data.recordedBy, 128) || 'স্টাফ',
+      createdAt: now,
+    });
     await setDoc(docRef, record);
     return record;
   } catch (err) {
+    if (isLocalValidationError(err)) throw err;
     handleFirestoreError(err, OperationType.CREATE, RGB_COLLECTION);
   }
 }
